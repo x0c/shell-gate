@@ -2,8 +2,9 @@
 
 Current standalone requirements are authoritative in [architecture](ARCHITECTURE.md) and [deployment](DEPLOYMENT.md): local passkeys and SQLite are defaults; PostgreSQL, external authentication and wake/presence are optional. Earlier fleet-specific examples below are historical context. Server session, proxy, tab and preset handlers now reside in separate files.
 > 领域：工作台外壳与终端增强脚本的全部前端行为。真相源文件为
-> `internal/server/web/workspace.html`（工作台）与
-> `internal/server/web/enhance.js`（增强脚本）。
+> `web/workspace.html` 与 `web/src/`（React 工作台源码），以及
+> `internal/server/web/enhance.js`（增强脚本）。`internal/server/web/workspace.html`
+> 是 Vite 构建产物，不能直接手改。
 > 本文档只收录前端行为与契约；服务端反代/配置/会话、netmon 服务端采样、
 > Mac 唤醒链路只写到"前端约定的 URL 参数与 postMessage 契约"为止，
 > 细节各自归属对应领域文档。结论复用下列设计与排查记录，不重写：
@@ -17,7 +18,7 @@ Current standalone requirements are authoritative in [architecture](ARCHITECTURE
 | # | 条目 | 内容 |
 |---|------|------|
 | 1 | 北极星 | 自托管浏览器终端门禁：登录后进多 Tab 工作台，终端画面由 ttyd 渲染、门禁注入的增强脚本负责贴边、主题、键盘、剪贴板、断线恢复与可观测 |
-| 2 | 外壳真相源 | `internal/server/web/workspace.html` 是顶栏/Tab 条/主题/键盘高度/菜单/悬浮小窗的唯一负责人 |
+| 2 | 外壳真相源 | `web/workspace.html` 与 `web/src/` 是顶栏/Tab 条/主题/键盘高度/菜单/悬浮小窗的源码；`internal/server/web/` 中的 HTML 是嵌入产物 |
 | 3 | 增强脚本真相源 | `internal/server/web/enhance.js` 只在存在 `window.term` 的终端页生效，其余 HTML 静默跳过 |
 | 4 | 顶栏铁律 | 单行紧凑：机器 pill＋启动器 \| Tab 条（占余量横滚）\| 右上角单一 ⋯ 菜单（主题/网络/预置/修复显示/账号安全）；Tab 增多只横向滚动，禁换行撑高 |
 | 5 | 主题铁律 | 父页唯一真相源，三档 `auto`/`light`/`dark`，`postMessage` 广播，iframe 内禁自算、禁重载换肤 |
@@ -26,6 +27,8 @@ Current standalone requirements are authoritative in [architecture](ARCHITECTURE
 | 8 | 渲染器策略 | 默认 `?rendererType=canvas`，中文正确优先于 WebGL 约 44ms 绘制收益；`preserveDrawingBuffer` 猴补丁保留作双保险 |
 | 9 | 断线恢复 | `disableReconnect=true` 关 ttyd 自带，`installConnectionKeeper()` 以 `location.reload()` 统一恢复，60s/5 次护栏 |
 | 10 | 回显口径 | 安静门槛 80ms 起表，`isTerminalQueryOnlyFrame()` 排除查询帧，`ECHO_ATTRIBUTION_MS`(600ms) 丢弃无归因样本 |
+
+The standalone Vite build must reproduce its checked-in embedded pages. A 2026-11-30 release check found manually inserted favicon links in the generated login, workspace and edge pages, but no corresponding source links or assets; regenerating removed the broken references. Add a product's canonical favicon through the source and include its actual assets before rebuilding, rather than editing generated HTML. The favicon itself remains a separate follow-up.
 
 ## §1 业务概念与正文用词
 
