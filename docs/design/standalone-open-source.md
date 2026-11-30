@@ -47,6 +47,16 @@ Password implementation references: [OWASP password storage](https://cheatsheets
 
 ## Verified release coverage
 
+For v0.4.1, the reviewed public-source snapshot passed the public-content scan,
+37 frontend tests, a reproducible Vite build, Go race tests, vet, lint, both
+terminal-script tests and three Chromium browser flows covering desktop,
+320/390-point mobile layouts, terminal input and account security. Desktop menu
+and tab states and a mobile workspace capture were inspected. Go 1.26.11
+`govulncheck` found no reachable or imported-package vulnerabilities; the
+module-only OpenPGP advisory and follow-up are in [SECURITY.md](../../SECURITY.md).
+Mobile browser emulation is not a physical-device keyboard test. Native Windows,
+Linux and Intel macOS runtime acceptance remains separate from cross-compilation.
+
 - v0.4.0 storefront demo: the public installer ran on macOS arm64. In Chrome, a desktop browser enrolled a local account and opened tabs on two loopback ttyd instances. A fresh mobile-sized touch browser signed in, reopened both saved tabs, switched between the hosts and received real terminal command output from both. Manually attaching to the same tmux session from a fresh browser recovered shell state and a running job. The demo uses synthetic repositories; it does not verify physical phone input or agent-specific TUIs.
 - Go 1.26.9: complete race suite, vet and static analysis passed with zero compiler/lint warnings. SQLite and PostgreSQL 18 both passed credential, invitation, recovery and audit-rollback contracts.
 - An isolated Linux amd64 Compose stack ran both services as non-root, with no published ttyd port. Actual Chrome flows passed password enrollment, incorrect-password rejection, recovery/revocation, optional passkey enrollment/sign-in, account isolation, saved tabs, restart persistence, cross-origin rejection, one-shot launchers and terminal input/output. Browser requests stayed on the gateway origin; no external identity/CDN was used.
