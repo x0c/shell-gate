@@ -1,5 +1,15 @@
 # Changelog
 
+## v0.4.1
+
+### English
+
+- Combine the workspace actions in a single menu while keeping terminal tabs usable.
+
+### 简体中文
+
+- 将工作台操作集中到一个菜单，同时保留终端标签的正常使用。
+
 ## v0.4.0
 
 ### English

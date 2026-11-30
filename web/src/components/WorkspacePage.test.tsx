@@ -52,7 +52,9 @@ describe('WorkspacePage', () => {
     const frame = container.querySelector<HTMLIFrameElement>('iframe.terminal-pane')!
     expect(frame.src).toContain('rendererType=canvas')
     const initialURL = frame.src
-    await userEvent.click(screen.getByRole('button', { name: 'System' }))
+    expect(container.querySelector('#rail')).toBeNull()
+    await userEvent.click(screen.getByRole('button', { name: 'More' }))
+    await userEvent.click(await screen.findByRole('menuitem', { name: /Theme/ }))
     await waitFor(() => expect(document.documentElement.dataset.theme).toBe('light'))
     expect(frame.src).toBe(initialURL)
     expect(container.querySelector('iframe.terminal-pane')).toBe(frame)

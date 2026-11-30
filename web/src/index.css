@@ -164,8 +164,7 @@
   }
 
   .workspace-launchers,
-  .workspace-machines,
-  .workspace-rail {
+  .workspace-machines {
     display: flex;
     flex-shrink: 0;
     align-items: center;
@@ -175,11 +174,6 @@
   .workspace-machines {
     padding-right: 6px;
     border-right: 1px solid var(--border);
-  }
-
-  .workspace-rail {
-    padding-left: 6px;
-    border-left: 1px solid var(--border);
   }
 
   .terminal-tabs {
@@ -464,6 +458,11 @@
 
   .desktop-controls {
     display: none;
+  }
+
+  .workspace-more-trigger {
+    width: 44px;
+    height: 44px;
   }
 
   .terminal-tabs {

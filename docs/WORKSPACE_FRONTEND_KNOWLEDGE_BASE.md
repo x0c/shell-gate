@@ -19,7 +19,7 @@ Current standalone requirements are authoritative in [architecture](ARCHITECTURE
 | 1 | 北极星 | 自托管浏览器终端门禁：登录后进多 Tab 工作台，终端画面由 ttyd 渲染、门禁注入的增强脚本负责贴边、主题、键盘、剪贴板、断线恢复与可观测 |
 | 2 | 外壳真相源 | `internal/server/web/workspace.html` 是顶栏/Tab 条/主题/键盘高度/菜单/悬浮小窗的唯一负责人 |
 | 3 | 增强脚本真相源 | `internal/server/web/enhance.js` 只在存在 `window.term` 的终端页生效，其余 HTML 静默跳过 |
-| 4 | 顶栏铁律 | 单行紧凑：机器 pill＋启动器 \| Tab 条（占余量横滚）\| 浅色/网络/预置；Tab 增多只横向滚动，禁换行撑高 |
+| 4 | 顶栏铁律 | 单行紧凑：机器 pill＋启动器 \| Tab 条（占余量横滚）\| 右上角单一 ⋯ 菜单（主题/网络/预置/修复显示/账号安全）；Tab 增多只横向滚动，禁换行撑高 |
 | 5 | 主题铁律 | 父页唯一真相源，三档 `auto`/`light`/`dark`，`postMessage` 广播，iframe 内禁自算、禁重载换肤 |
 | 6 | 键盘铁律 | `workspace.html` 用 `visualViewport` 独占高度管理，首次升起锁 `--app-height`，键盘开合禁改行列 |
 | 7 | 贴边铁律 | `tightFitTerminal()` 指纹＝容器盒＋`cols`/`rows`＋`.xterm-screen` 尺寸，量前先清 `transform` |
@@ -94,7 +94,7 @@ sequenceDiagram
 ### §2.1 单行顶栏
 
 - DOM 顺序即视觉顺序：`#btnLaunchMenu`(☰，窄屏) → `#machines` →
-  `#launchers` → `#tabs` → `#rail`(浅色/网络/预置) → `#btnMoreMenu`(⋯，窄屏)。
+  `#launchers` → `#tabs` → `#btnMoreMenu`(⋯，桌面与窄屏共用单一右上角入口)。
 - `.top` 必须 `flex-wrap:nowrap`＋`overflow:hidden`。`overflow-x:auto` 会把
   `overflow-y` 从 `visible` 变成 `auto`，进而把顶栏撑高抖动，所以横向滚动
   只许出现在 `.tabs` 上，`.top` 本体保持 `hidden`。
@@ -114,10 +114,10 @@ sequenceDiagram
 - `renderLaunchers()` 把"＋ shell"＋全部预置平铺进 `#launchers`，
   点一下经 `openTab()` 直接开 Tab；已删除"先点开再选"的"新开"弹窗，
   不要加回任何中间层。
-- 窄屏（`max-width:760px`）隐藏 `.machines/.launchers/.rail`，改走左右菜单：
-  左 ☰（`#launchMenu`：机器＋启动项）与右 ⋯（`#moreMenu`：主题/网络/修复显示/
-  预置）。两处菜单与顶栏平铺渲染同一份数据（`renderLaunchers()`/
-  `renderMachines()` 双写），仍是一层直达，不违反"不要二级菜单"。
+- 窄屏（`max-width:760px`）隐藏 `.machines/.launchers`，改走左 ☰ 菜单
+  （机器＋启动项）；右上角工具入口在桌面与窄屏统一收成单个 ⋯ 按钮
+  （`#btnMoreMenu`：主题/网络/预置/修复显示/账号安全），桌面使用 `32px` 紧凑尺寸、
+  窄屏保持 `44px` 触控尺寸。左 ☰ 菜单与顶栏启动器渲染同一份数据，仍是一层直达。
 - 菜单必须挂在 `.top-shell` 上、与 `.top` 兄弟（`#launchMenu`/`#moreMenu`
   均在 `header.top` 之外）。`.top` 的 `overflow:hidden` 会把写在其内部的
   绝对定位下拉裁掉，点 ☰/⋯ 只亮透明遮罩、像按钮全坏。

@@ -428,24 +428,9 @@ export function WorkspacePage() {
             ))}
           </div>
 
-          <div className="workspace-rail desktop-controls" id="rail">
-            <Button id="btnTheme" type="button" variant="ghost" size="sm" title="Theme: system, light or dark" onClick={cycle}>
-              <SunMoon />{THEME_LABEL[preference]}
-            </Button>
-            <Button id="btnNet" type="button" variant="ghost" size="sm" title="Network diagnostics" onClick={() => setNetworkOpen((value) => !value)}>
-              <Activity />Network
-            </Button>
-            <Button id="btnSecurity" type="button" variant="ghost" size="sm" title="Account security" onClick={() => setSecurityOpen(true)}>
-              <ShieldCheck />Security
-            </Button>
-            <Button id="btnPresets" type="button" variant="ghost" size="sm" title="Manage presets" onClick={() => setPresetOpen(true)}>
-              <ListPlus />Presets
-            </Button>
-          </div>
-
           <DropdownMenu modal={false} open={openMenu === 'more'} onOpenChange={(open) => setOpenMenu((current) => open ? 'more' : (current === 'more' ? null : current))}>
             <DropdownMenuTrigger asChild>
-              <Button id="btnMoreMenu" className="mobile-control size-11" type="button" variant="ghost" size="icon-sm" aria-label="More" title="More">
+              <Button id="btnMoreMenu" className="workspace-more-trigger shrink-0" type="button" variant="ghost" size="icon-sm" aria-label="More" title="More">
                 <MoreHorizontal />
               </Button>
             </DropdownMenuTrigger>
@@ -461,11 +446,12 @@ export function WorkspacePage() {
               }}
             >
               <DropdownMenuLabel>More</DropdownMenuLabel>
+              <DropdownMenuItem id="menuTheme" onSelect={cycleWorkspaceTheme}><SunMoon />Theme<span className="ml-auto text-xs text-muted-foreground">{THEME_LABEL[preference]}</span></DropdownMenuItem>
+              <DropdownMenuItem id="menuNet" onSelect={toggleNetwork}><Activity />Network diagnostics</DropdownMenuItem>
+              <DropdownMenuItem id="menuPresets" onSelect={() => setPresetOpen(true)}><ListPlus />Manage presets</DropdownMenuItem>
+              <DropdownMenuItem id="menuRepair" onSelect={repairTerminals}><Wrench />Repair display</DropdownMenuItem>
+              <DropdownMenuSeparator />
               <DropdownMenuItem id="menuSecurity" onSelect={() => setSecurityOpen(true)}><ShieldCheck />Account security</DropdownMenuItem>
-              <DropdownMenuItem onSelect={cycleWorkspaceTheme}><SunMoon />Theme<span className="ml-auto text-xs text-muted-foreground">{THEME_LABEL[preference]}</span></DropdownMenuItem>
-              <DropdownMenuItem onSelect={toggleNetwork}><Activity />Network diagnostics</DropdownMenuItem>
-              <DropdownMenuItem onSelect={repairTerminals}><Wrench />Repair display</DropdownMenuItem>
-              <DropdownMenuItem onSelect={() => setPresetOpen(true)}><ListPlus />Manage presets</DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>
         </header>

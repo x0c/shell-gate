@@ -1435,10 +1435,13 @@ func TestWorkspaceHTMLHasNetmonEntryAndResponsiveTopBar(t *testing.T) {
 	styles := read("index.css")
 	state := read(filepath.Join("lib", "workspace-state.ts"))
 
-	for _, needle := range []string{`id="btnNet"`, `id="btnLaunchMenu"`, `id="btnMoreMenu"`, `className="menu-scrim"`, "/api/machines/", "/ready", "waking it if asleep", "DropdownMenuContent"} {
+	for _, needle := range []string{`id="menuNet"`, `id="btnLaunchMenu"`, `id="btnMoreMenu"`, `className="menu-scrim"`, "/api/machines/", "/ready", "waking it if asleep", "DropdownMenuContent"} {
 		if !strings.Contains(workspace, needle) {
 			t.Fatalf("工作台缺少顶栏/唤醒/门户菜单守卫 %q", needle)
 		}
+	}
+	if strings.Contains(workspace, `id="rail"`) {
+		t.Fatal("工作台右上角工具按钮应收拢为单一 #btnMoreMenu 入口，不应保留平铺 #rail")
 	}
 	for _, needle := range []string{"/api/netmon/ping", "/api/netmon/sample", "event.origin !== window.location.origin"} {
 		if !strings.Contains(monitor, needle) {
