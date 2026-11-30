@@ -18,7 +18,13 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/x0c/shell-gate/internal/testsupport/testhook"
 )
+
+func TestMain(m *testing.M) {
+	testhook.ExitIfRequested()
+	os.Exit(m.Run())
+}
 
 const testAgentToken = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 
@@ -98,13 +104,9 @@ func TestAgentMultiplexedHTTPWebSocketAndControlHooks(t *testing.T) {
 	}))
 	defer presenceSrv.Close()
 
-	// Executable wake and lease test hooks
-	tmpDir := t.TempDir()
-	hookLog := filepath.Join(tmpDir, "hooks.log")
-	wakeScript := filepath.Join(tmpDir, "wake.sh")
-	leaseScript := filepath.Join(tmpDir, "lease.sh")
-	writeScript(t, wakeScript, fmt.Sprintf("#!/bin/sh\necho wake >> %q\n", hookLog))
-	writeScript(t, leaseScript, fmt.Sprintf("#!/bin/sh\necho \"lease:$1:$2\" >> %q\n", hookLog))
+	// The current test executable is a real native hook on every platform.
+	hookLog := filepath.Join(t.TempDir(), "hooks.log")
+	hookPath := testhook.Configure(t, hookLog)
 
 	reg := NewRegistry(map[string]string{"mac": testAgentToken})
 	defer reg.Close()
@@ -117,8 +119,8 @@ func TestAgentMultiplexedHTTPWebSocketAndControlHooks(t *testing.T) {
 		Token:        testAgentToken,
 		TTYDAddr:     backend.URL,
 		PresenceAddr: presenceSrv.URL,
-		WakeHooks:    map[string]string{"mac": wakeScript},
-		LeaseHooks:   map[string]string{"mac": leaseScript},
+		WakeHooks:    map[string]string{"mac": hookPath},
+		LeaseHooks:   map[string]string{"mac": hookPath},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -278,13 +280,6 @@ func TestAgentReconnectsAfterSessionReset(t *testing.T) {
 		_ = conn.Close()
 		return true
 	})
-}
-
-func writeScript(t *testing.T, path, body string) {
-	t.Helper()
-	if err := os.WriteFile(path, []byte(body), 0o700); err != nil {
-		t.Fatal(err)
-	}
 }
 
 func waitFor(t *testing.T, timeout time.Duration, fn func() bool) {

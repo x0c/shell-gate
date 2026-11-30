@@ -3,7 +3,6 @@ package server
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -15,6 +14,7 @@ import (
 
 	"github.com/coder/websocket"
 	authkit "github.com/x0c/shell-gate/internal/auth"
+	"github.com/x0c/shell-gate/internal/testsupport/testhook"
 	"github.com/x0c/shell-gate/internal/tunnel"
 )
 
@@ -101,17 +101,10 @@ func TestServerEndToEndAgentTunnel(t *testing.T) {
 	}))
 	defer presenceSrv.Close()
 
-	// Local executable wake & lease hooks on agent
+	// Use a real native executable for both wake and lease on every OS.
 	tmpDir := t.TempDir()
 	hookLog := filepath.Join(tmpDir, "hooks.log")
-	wakeScript := filepath.Join(tmpDir, "wake.sh")
-	leaseScript := filepath.Join(tmpDir, "lease.sh")
-	if err := os.WriteFile(wakeScript, []byte(fmt.Sprintf("#!/bin/sh\necho wake >> %q\n", hookLog)), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(leaseScript, []byte(fmt.Sprintf("#!/bin/sh\necho \"lease:$1:$2\" >> %q\n", hookLog)), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	hookPath := testhook.Configure(t, hookLog)
 
 	t.Setenv("SHELL_PUBLIC_URL", "")
 	t.Setenv("SHELL_LISTEN", "127.0.0.1:0")
@@ -151,8 +144,8 @@ func TestServerEndToEndAgentTunnel(t *testing.T) {
 		Token:        testTunnelSecret,
 		TTYDAddr:     backend.URL,
 		PresenceAddr: presenceSrv.URL,
-		WakeHooks:    map[string]string{"mac": wakeScript},
-		LeaseHooks:   map[string]string{"mac": leaseScript},
+		WakeHooks:    map[string]string{"mac": hookPath},
+		LeaseHooks:   map[string]string{"mac": hookPath},
 	})
 	if err != nil {
 		t.Fatal(err)

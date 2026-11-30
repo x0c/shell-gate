@@ -1,5 +1,15 @@
 # Changelog
 
+## v0.4.2
+
+### English
+
+- Fix wake and session-lease hooks for tunnel agents on Windows.
+
+### 简体中文
+
+- 修复 Windows 隧道代理的唤醒和会话保活钩子。
+
 ## v0.4.1
 
 ### English

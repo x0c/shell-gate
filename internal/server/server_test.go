@@ -25,6 +25,7 @@ import (
 
 	authkit "github.com/x0c/shell-gate/internal/auth"
 	"github.com/x0c/shell-gate/internal/server/store"
+	"github.com/x0c/shell-gate/internal/testsupport/testhook"
 
 	"github.com/golang-jwt/jwt/v5"
 )
@@ -1625,6 +1626,7 @@ func TestEnhanceJSSelfRepairsDisplayCorruption(t *testing.T) {
 }
 
 func TestMain(m *testing.M) {
+	testhook.ExitIfRequested()
 	os.Exit(m.Run())
 }
 

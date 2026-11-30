@@ -21,6 +21,7 @@ import (
 
 	"github.com/coder/websocket"
 	"github.com/hashicorp/yamux"
+	"github.com/x0c/shell-gate/internal/hook"
 )
 
 const (
@@ -175,7 +176,7 @@ func validateHookMap(kind string, hooks map[string]string) error {
 		if err != nil {
 			return fmt.Errorf("%s hook for %q unavailable: %w", kind, machine, err)
 		}
-		if info.IsDir() || info.Mode()&0o111 == 0 {
+		if !hook.Executable(path, info) {
 			return fmt.Errorf("%s hook for %q is not executable", kind, machine)
 		}
 	}
