@@ -8,6 +8,7 @@ interface MetricRow {
   key: string
   value: string
   tone?: MetricTone
+  indent?: boolean
 }
 
 function MetricGroup({ title, subtitle, rows, note }: { title: string; subtitle?: string; rows: MetricRow[]; note?: string }) {
@@ -20,7 +21,7 @@ function MetricGroup({ title, subtitle, rows, note }: { title: string; subtitle?
       <div>
         {rows.map((row, index) => (
           <div className="metric-row" key={`${row.key}-${index}`}>
-            <span className="metric-key">{row.key}</span>
+            <span className={`metric-key${row.indent ? ' pl-3' : ''}`}>{row.key}</span>
             <span className={`metric-value ${row.tone ? `metric-${row.tone}` : ''}`} title={row.value}>
               {row.value}
             </span>
@@ -39,6 +40,7 @@ function upstreamFor(snapshot: NetSnapshot | null, machine: string | undefined):
 
 export function NetworkPanel({
   snapshot,
+  snapshotError = false,
   gate,
   echo,
   live,
@@ -47,6 +49,7 @@ export function NetworkPanel({
   onClose,
 }: {
   snapshot: NetSnapshot | null
+  snapshotError?: boolean
   gate: RttStats
   echo: RttStats | null
   live: Array<{ tab: WorkspaceTab; net: TabNetReport }>
@@ -158,15 +161,16 @@ export function NetworkPanel({
                 value: net.connected ? 'Connected' : 'Disconnected',
                 tone: net.connected ? 'good' : 'bad',
               },
-              { key: '  Output / input', value: `${fmtBps(net.downBps)} / ${fmtBps(net.upBps)}` },
+              { key: 'Output / input', value: `${fmtBps(net.downBps)} / ${fmtBps(net.upBps)}`, indent: true },
               {
-                key: '  Echo · size',
+                key: 'Echo · size',
                 value: `${net.echo?.count ? fmtMs(net.echo.p50Ms) : '—'} · ${net.cols ?? 0}×${net.rows ?? 0}`,
                 tone: net.echo?.count ? grade(net.echo.p50Ms, 120, 300) : '',
+                indent: true,
               },
             ]
-            if ((net.longTaskMs ?? 0) > 0) rows.push({ key: '  Browser stalls', value: `${net.longTaskMs} ms`, tone: grade(net.longTaskMs, 100, 400) })
-            if ((net.reconnects ?? 0) > 0) rows.push({ key: '  Reconnects last 1m', value: `${net.reconnects} times`, tone: 'warn' })
+            if ((net.longTaskMs ?? 0) > 0) rows.push({ key: 'Browser stalls', value: `${net.longTaskMs} ms`, tone: grade(net.longTaskMs, 100, 400), indent: true })
+            if ((net.reconnects ?? 0) > 0) rows.push({ key: 'Reconnects last 1m', value: `${net.reconnects} times`, tone: 'warn', indent: true })
             return rows
           })
         : [{ key: 'Status', value: 'No terminal reports yet' }]}
@@ -184,7 +188,7 @@ export function NetworkPanel({
             { key: 'Memory', value: `${snapshot.gate.heapMB} MB` },
             { key: 'Goroutines', value: String(snapshot.gate.goroutines) },
           ]
-        : [{ key: 'Status', value: 'Could not read data', tone: 'bad' }]}
+        : [snapshotError ? { key: 'Status', value: 'Could not read data', tone: 'bad' } : { key: 'Status', value: 'Loading…' }]}
     />,
   )
 

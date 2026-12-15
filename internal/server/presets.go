@@ -2,8 +2,10 @@ package server
 
 import (
 	"errors"
-	"github.com/x0c/shell-gate/internal/server/store"
 	"net/http"
+	"strings"
+
+	"github.com/x0c/shell-gate/internal/server/store"
 )
 
 func (s *Server) handleListPresets(w http.ResponseWriter, r *http.Request) {
@@ -41,6 +43,10 @@ func (s *Server) handleCreatePreset(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"message": "Machine not found: " + body.Machine})
 		return
 	}
+	if !validUserText(strings.TrimSpace(body.Name), maxLabelLen) || !validUserText(strings.TrimSpace(body.Command), maxCommandLen) {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"message": "Invalid preset name or command"})
+		return
+	}
 	p, err := s.store.Create(id.Email, body.Name, body.Command, body.Machine, body.SortOrder)
 	if err != nil {
 		if errors.Is(err, store.ErrInvalidPreset) {
@@ -68,6 +74,10 @@ func (s *Server) handleUpdatePreset(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"message": "Machine not found: " + body.Machine})
 		return
 	}
+	if !validUserText(strings.TrimSpace(body.Name), maxLabelLen) || !validUserText(strings.TrimSpace(body.Command), maxCommandLen) {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"message": "Invalid preset name or command"})
+		return
+	}
 	p, err := s.store.Update(id.Email, presetID, body.Name, body.Command, body.Machine, body.SortOrder)
 	if err != nil {
 		if errors.Is(err, store.ErrInvalidPreset) {
@@ -91,7 +101,7 @@ func (s *Server) handleDeletePreset(w http.ResponseWriter, r *http.Request) {
 	}
 	okDel, err := s.store.Delete(id.Email, r.PathValue("id"))
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"message": "Could not delete preset"})
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"message": "Could not delete preset"})
 		return
 	}
 	if !okDel {

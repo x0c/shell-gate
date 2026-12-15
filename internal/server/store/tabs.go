@@ -51,7 +51,7 @@ func (s *Store) InsertTab(tab Tab) error {
 		`INSERT INTO tabs (id, email, machine, title, command, created_at)
 		 VALUES (?, ?, ?, ?, ?, ?)`,
 		tab.ID, tab.Email, tab.Machine, tab.Title, tab.Command,
-		tab.CreatedAt.Format(time.RFC3339Nano),
+		tab.CreatedAt.UTC().Format(sqlTimeFormat),
 	)
 	return err
 }
@@ -75,7 +75,7 @@ func (s *Store) GetTab(id string) (*Tab, error) {
 }
 
 // ListTabs 列出某邮箱的全部 Tab，按创建时间升序。
-func (s *Store) ListTabs(email string) ([]Tab, error) {
+func (s *Store) ListTabs(email string) (out []Tab, err error) {
 	email = normalizeEmail(email)
 	rows, err := s.db.Query(s.q(
 		`SELECT id, email, machine, title, command, created_at
@@ -90,7 +90,7 @@ func (s *Store) ListTabs(email string) ([]Tab, error) {
 			err = errors.Join(err, fmt.Errorf("关闭 Tab 查询结果: %w", closeErr))
 		}
 	}()
-	out := make([]Tab, 0)
+	out = make([]Tab, 0)
 	for rows.Next() {
 		var tab Tab
 		var created string
@@ -104,7 +104,7 @@ func (s *Store) ListTabs(email string) ([]Tab, error) {
 }
 
 // ListAllTabs 返回库中全部 Tab（门禁启动时补申请 Mac 租约用）。
-func (s *Store) ListAllTabs() ([]Tab, error) {
+func (s *Store) ListAllTabs() (out []Tab, err error) {
 	rows, err := s.db.Query(
 		`SELECT id, email, machine, title, command, created_at FROM tabs ORDER BY created_at ASC`,
 	)
@@ -116,7 +116,7 @@ func (s *Store) ListAllTabs() ([]Tab, error) {
 			err = errors.Join(err, fmt.Errorf("关闭全部 Tab 查询结果: %w", closeErr))
 		}
 	}()
-	out := make([]Tab, 0)
+	out = make([]Tab, 0)
 	for rows.Next() {
 		var tab Tab
 		var created string

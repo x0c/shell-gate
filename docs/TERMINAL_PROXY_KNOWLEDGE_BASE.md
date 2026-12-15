@@ -275,12 +275,17 @@ graph TD
 守卫测试：`TestNetmonCountsProxiedTrafficAndHandshake()`、
 `TestCountingConnForwardsCloseWrite()`（`internal/server/server_test.go`）。
 
-### 5.5 上游探测的身份要求
+### 5.5 上游探测的身份与端点要求
 
 上游 ttyd 以 `-H X-Webauth-User` 鉴权；探测请求不带代认证头只会拿到 407，
 量到的是"被拒绝"的耗时，走不到真实处理路径。因此监控器的探测请求必须携带
 `Config.probeIdentity()` 给出的邮箱（`internal/server/netmon.go` 探测构造处）。
-守卫测试：`TestNetmonProbeCarriesTrustedIdentity()`（`internal/server/server_test.go`）。
+探测路径固定使用 `GET /token`（带 base path 时拼为 `<base>/token`），不要探测 `/`：
+`ttyd` 1.7.7 的 `/` 返回内嵌完整前端的 ~730 KB（gzip ~191 KB）HTML，且受上游
+`tsl0922/ttyd#1447` 缺陷影响，对 `HEAD /` 仍会回传完整 730 KB 正文；而 `ttyd` 与
+`winpty` 均实现 `GET /token`，同样校验 `X-Webauth-User`、不 fork shell，响应仅 ~13 字节
+JSON。
+守卫测试：`TestNetmonProbeCarriesTrustedIdentity()`、`TestProbeTargetURL()`（`internal/server/server_test.go`）。
 
 任一上游健康翻转（`healthy()` 真值变化）时经 `onHealthChange` 回调重估全局：
 进入「全部机器同时不可用」记一行（含机器名），恢复再记一行，单台抖动不打扰。

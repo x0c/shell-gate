@@ -72,10 +72,14 @@ export function useWorkspaceViewport() {
         }
         if (!baseHeight || height > baseHeight) baseHeight = height
         const open = baseHeight - height >= KEYBOARD_LOCK_SHRINK_PX
-        if (open && (!lockHeight || height < lockHeight)) lockHeight = height
+        if (open) {
+          if (!lockHeight || height < lockHeight) lockHeight = height
+        } else {
+          lockHeight = 0
+        }
         setKeyboard(open)
-        document.documentElement.style.setProperty('--app-height', `${lockHeight || height}px`)
-        document.documentElement.style.setProperty('--app-offset', lockHeight ? '0px' : `${offset}px`)
+        document.documentElement.style.setProperty('--app-height', `${open ? (lockHeight || height) : height}px`)
+        document.documentElement.style.setProperty('--app-offset', open ? '0px' : `${offset}px`)
         return
       }
       document.documentElement.style.setProperty('--app-height', `${height}px`)

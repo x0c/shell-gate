@@ -64,16 +64,18 @@ export function AccountSecurityDialog({ open, onOpenChange }: { open: boolean; o
     }
   }, [])
 
+  const fetchStatus = useCallback(async (active: () => boolean) => {
+    const state = await securityRequest<TOTPStatus>('/api/totp')
+    if (!active()) return
+    clearSecrets()
+    setStatus(state)
+    setMessage('')
+    setStage('status')
+  }, [clearSecrets])
+
   const loadStatus = useCallback(async () => {
-    await perform(async (active) => {
-      const state = await securityRequest<TOTPStatus>('/api/totp')
-      if (!active()) return
-      clearSecrets()
-      setStatus(state)
-      setMessage('')
-      setStage('status')
-    })
-  }, [clearSecrets, perform])
+    await perform(fetchStatus)
+  }, [fetchStatus, perform])
 
   useEffect(() => {
     openRef.current = open
@@ -141,7 +143,7 @@ export function AccountSecurityDialog({ open, onOpenChange }: { open: boolean; o
       if (result.enabled) {
         showRecovery(result.recoveryCodes)
       } else {
-        await loadStatus()
+        await fetchStatus(active)
         if (active()) setMessage('Two-factor authentication is off.')
       }
     })
@@ -149,6 +151,9 @@ export function AccountSecurityDialog({ open, onOpenChange }: { open: boolean; o
 
   const copy = async (value: string, confirmation: string) => {
     await perform(async (active) => {
+      if (!navigator.clipboard?.writeText) {
+        throw new Error('Clipboard copy is not available in this browser context.')
+      }
       await navigator.clipboard.writeText(value)
       if (active()) setMessage(confirmation)
     })
@@ -245,7 +250,9 @@ export function AccountSecurityDialog({ open, onOpenChange }: { open: boolean; o
           {stage === 'setup' && setup && (
             <section className="grid gap-5" aria-label="Set up authenticator">
               <p className="m-0 text-sm text-muted-foreground">Scan this code with your authenticator app, or enter the setup key.</p>
-              <img className="security-qr" src={setup.qr} alt="Authenticator setup QR code" width="240" height="240" />
+              {setup.qr.startsWith('data:image/') && (
+                <img className="security-qr" src={setup.qr} alt="Authenticator setup QR code" width="240" height="240" />
+              )}
               <div className="grid justify-items-start gap-3">
                 <code className="text-sm [overflow-wrap:anywhere] [user-select:all]">{setup.secret}</code>
                 <Button type="button" variant="outline" size="sm" disabled={pending} onClick={() => void copy(setup.secret, 'Setup key copied.')}>

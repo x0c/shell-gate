@@ -38,7 +38,7 @@ func (s *Server) handleDebugLog(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var payload map[string]any
-	if err := json.Unmarshal(body, &payload); err != nil {
+	if err := json.Unmarshal(body, &payload); err != nil || payload == nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"message": "Invalid JSON request"})
 		return
 	}
@@ -55,7 +55,10 @@ func (s *Server) handleDebugLog(w http.ResponseWriter, r *http.Request) {
 	case "perf-sample", "netmon-sample":
 		name = perfLogFileName
 	}
-	if err := appendNdjsonLogLine(s.cfg.DataDir, name, line); err != nil {
+	s.debugLogMu.Lock()
+	err = appendNdjsonLogLine(s.cfg.DataDir, name, line)
+	s.debugLogMu.Unlock()
+	if err != nil {
 		log.Printf("写调试日志失败: %v", err)
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
@@ -131,7 +134,7 @@ func (s *Server) handleNetmon(w http.ResponseWriter, r *http.Request) {
 	// 门禁自身指标与浏览器上报挂在默认机器的监控器上（与具体机器无关，只是存取容器）。
 	count, err := s.tabs.CountFor(id.Email)
 	if err != nil {
-		writeJSON(w, 503, map[string]string{"message": "Workspace storage unavailable"})
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"message": "Workspace storage unavailable"})
 		return
 	}
 	base := primary.netmon.snapshotFor(count, id.Email)

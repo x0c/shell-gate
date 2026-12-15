@@ -202,13 +202,14 @@ func (t *oidcTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 }
 
 type oidcClient struct {
-	cfg       SSOConfig
-	http      *http.Client
-	mu        sync.Mutex
-	provider  *oidc.Provider
-	verifier  *oidc.IDTokenVerifier
-	discExp   time.Time
-	authStyle oauth2.AuthStyle
+	cfg          SSOConfig
+	http         *http.Client
+	mu           sync.Mutex
+	provider     *oidc.Provider
+	verifier     *oidc.IDTokenVerifier
+	discExp      time.Time
+	discInflight chan struct{}
+	authStyle    oauth2.AuthStyle
 }
 
 func newOIDCClient(cfg SSOConfig) *oidcClient {
@@ -216,21 +217,53 @@ func newOIDCClient(cfg SSOConfig) *oidcClient {
 		Timeout:       ssoHTTPTimeout,
 		CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse },
 		Transport: &oidcTransport{
-			localHTTP: strings.HasPrefix(cfg.Issuer, "http://"),
+			localHTTP: strings.HasPrefix(strings.ToLower(cfg.Issuer), "http://"),
 			base:      &http.Transport{Proxy: nil, MaxIdleConns: 8, IdleConnTimeout: 90 * time.Second, TLSHandshakeTimeout: ssoHTTPTimeout},
 		},
 	}}
 }
 
 func (c *oidcClient) discovery(ctx context.Context) (*oidc.Provider, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.provider != nil && time.Now().Before(c.discExp) {
-		return c.provider, nil
+	for {
+		c.mu.Lock()
+		if c.provider != nil && time.Now().Before(c.discExp) {
+			p := c.provider
+			c.mu.Unlock()
+			return p, nil
+		}
+		if c.discInflight != nil {
+			wait := c.discInflight
+			c.mu.Unlock()
+			select {
+			case <-wait:
+				continue
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}
+		done := make(chan struct{})
+		c.discInflight = done
+		c.mu.Unlock()
+
+		p, verifier, style, err := c.fetchDiscovery(ctx)
+		c.mu.Lock()
+		if err == nil {
+			c.provider = p
+			c.verifier = verifier
+			c.authStyle = style
+			c.discExp = time.Now().Add(ssoDiscoveryTTL)
+		}
+		c.discInflight = nil
+		close(done)
+		c.mu.Unlock()
+		return p, err
 	}
+}
+
+func (c *oidcClient) fetchDiscovery(ctx context.Context) (*oidc.Provider, *oidc.IDTokenVerifier, oauth2.AuthStyle, error) {
 	p, err := oidc.NewProvider(oidc.ClientContext(ctx, c.http), c.cfg.Issuer)
 	if err != nil {
-		return nil, err
+		return nil, nil, 0, err
 	}
 	var metadata struct {
 		Issuer      string   `json:"issuer"`
@@ -239,23 +272,24 @@ func (c *oidcClient) discovery(ctx context.Context) (*oidc.Provider, error) {
 		SigningAlgs []string `json:"id_token_signing_alg_values_supported"`
 	}
 	if err := p.Claims(&metadata); err != nil {
-		return nil, err
+		return nil, nil, 0, err
 	}
 	if metadata.Issuer != c.cfg.Issuer {
-		return nil, errors.New("OIDC issuer mismatch")
+		return nil, nil, 0, errors.New("OIDC issuer mismatch")
 	}
+	localHTTP := strings.HasPrefix(strings.ToLower(c.cfg.Issuer), "http://")
 	for _, endpoint := range []string{p.Endpoint().AuthURL, p.Endpoint().TokenURL, p.UserInfoEndpoint(), metadata.JWKSURI} {
-		if endpoint != "" && !validSSOEndpoint(endpoint, strings.HasPrefix(c.cfg.Issuer, "http://")) {
-			return nil, errors.New("unsafe OIDC endpoint")
+		if endpoint != "" && !validSSOEndpoint(endpoint, localHTTP) {
+			return nil, nil, 0, errors.New("unsafe OIDC endpoint")
 		}
 	}
 	if p.Endpoint().AuthURL == "" || p.Endpoint().TokenURL == "" || metadata.JWKSURI == "" {
-		return nil, errors.New("missing OIDC endpoint")
+		return nil, nil, 0, errors.New("missing OIDC endpoint")
 	}
 	// Restrict algorithms to the intersection with the issuer's advertised set.
 	algs := metadata.SigningAlgs
 	if len(algs) == 0 {
-		algs = []string{oidc.RS256}
+		algs = []string{oidc.ES256, "EdDSA", oidc.RS256}
 	}
 	supported := make([]string, 0, len(algs))
 	for _, alg := range algs {
@@ -265,7 +299,7 @@ func (c *oidcClient) discovery(ctx context.Context) (*oidc.Provider, error) {
 		}
 	}
 	if len(supported) == 0 {
-		return nil, errors.New("provider has no asymmetric signing algorithm")
+		return nil, nil, 0, errors.New("provider has no asymmetric signing algorithm")
 	}
 	style := oauth2.AuthStyleInHeader // OIDC default when the field is omitted.
 	if len(metadata.AuthMethods) > 0 {
@@ -281,7 +315,7 @@ func (c *oidcClient) discovery(ctx context.Context) (*oidc.Provider, error) {
 			}
 		}
 		if style == oauth2.AuthStyleAutoDetect {
-			return nil, errors.New("provider requires unsupported client authentication")
+			return nil, nil, 0, errors.New("provider requires unsupported client authentication")
 		}
 	}
 	// Discovery advertises server capabilities, not the client's registered method.
@@ -293,7 +327,7 @@ func (c *oidcClient) discovery(ctx context.Context) (*oidc.Provider, error) {
 			}
 		}
 		if !advertised {
-			return nil, errors.New("registered client authentication method is not supported by provider")
+			return nil, nil, 0, errors.New("registered client authentication method is not supported by provider")
 		}
 		if method == "client_secret_post" {
 			style = oauth2.AuthStyleInParams
@@ -301,11 +335,8 @@ func (c *oidcClient) discovery(ctx context.Context) (*oidc.Provider, error) {
 			style = oauth2.AuthStyleInHeader
 		}
 	}
-	c.provider = p
-	c.verifier = p.Verifier(&oidc.Config{ClientID: c.cfg.ClientID, SupportedSigningAlgs: supported})
-	c.authStyle = style
-	c.discExp = time.Now().Add(ssoDiscoveryTTL)
-	return p, nil
+	verifier := p.Verifier(&oidc.Config{ClientID: c.cfg.ClientID, SupportedSigningAlgs: supported})
+	return p, verifier, style, nil
 }
 
 func (c *oidcClient) oauthConfig(p *oidc.Provider, redirect string) *oauth2.Config {

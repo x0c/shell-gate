@@ -208,7 +208,7 @@
     installTerminalBleedStyles();
     installTightFitOnResize(term);
     installPunctuationFix(term);
-    installScreenshotButton(term);
+    installScreenshotBridge(term);
     installImagePasteBridge(term);
     installClipboardBridge(term);
     installManualSelectionCopy(term);
@@ -759,79 +759,22 @@
     }, true);
   }
 
-  // ---------- 截图按钮：把当前Terminal画面压缩后放进浏览器剪贴板 ----------
-  var _screenshotBtn = null;
-
-  function installScreenshotButton(term) {
-    var btn = document.createElement("button");
-    _screenshotBtn = btn;
-    btn.type = "button";
-    btn.textContent = "📷"; // 📷
-    btn.title = "Copy terminal screenshot";
-    btn.style.cssText = [
-      "position:fixed",
-      "right:12px",
-      "bottom:12px",
-      "z-index:2147483646",
-      "width:36px",
-      "height:36px",
-      "border-radius:999px",
-      "border:1px solid var(--sg-panel-border,rgba(255,255,255,0.25))",
-      "background:var(--sg-panel-bg,rgba(20,20,24,0.72))",
-      "color:var(--sg-panel-fg,#fff)",
-      "font-size:16px",
-      "line-height:34px",
-      "padding:0",
-      "cursor:pointer",
-      "box-shadow:0 2px 8px rgba(0,0,0,0.35)",
-    ].join(";");
-    btn.addEventListener("mousedown", function (e) {
-      // 与快捷键栏相同：避免点截图时 iOS 收起键盘
-      e.preventDefault();
-    });
-    btn.addEventListener("touchstart", function (e) {
-      e.preventDefault();
-    }, { passive: false });
-    btn.addEventListener("click", function () {
-      var capturedCanvas = null;
-      captureTerminalCanvas(term)
-        .then(function (canvas) {
-          capturedCanvas = canvas;
-          report("screenshot-capture", { layers: canvas._layerCount, w: canvas.width, h: canvas.height });
-          return compressCanvasToBlob(canvas, MAX_IMAGE_BYTES);
-        })
-        .then(function (jpegBlob) {
-          // 部分浏览器（尤其 Safari）对 navigator.clipboard.write() 只认
-          // image/png，不认 image/jpeg——同一个 ClipboardItem 里带两种格式，
-          // 目标 App 会自己挑它支持的那个，不用猜用户在用哪个浏览器。
-          return canvasToBlob(capturedCanvas, "image/png").then(function (pngBlob) {
-            var parts = { "image/jpeg": jpegBlob };
-            if (pngBlob) parts["image/png"] = pngBlob;
-            return navigator.clipboard.write([new ClipboardItem(parts)]).then(function () {
-              return { jpegBytes: jpegBlob.size, pngBytes: pngBlob && pngBlob.size };
-            });
-          });
-        })
-        .then(function (sizes) {
-          report("screenshot-write", { ok: true, jpegBytes: sizes.jpegBytes, pngBytes: sizes.pngBytes });
-          flashButton(btn, "✅"); // ✅
-        })
-        .catch(function (err) {
-          console.error("[shell-gate] Screenshot failed", err);
-          report("screenshot-write", { ok: false, errorName: err && err.name, errorMessage: err && err.message });
-          flashButton(btn, "⚠️"); // ⚠️
-          // 按钮上那一下 ⚠️ 只闪 1.2 秒且不说明原因，用户无从判断该怎么办；
-          // 把原因和补救动作显式说出来（控制台日志用户是看不到的）。
-          showHintToast((err && err.message) || "Screenshot failed");
-        });
-    });
-    document.body.appendChild(btn);
-  }
-
-  function placeScreenshotAboveToolbar(toolbarH) {
-    if (!_screenshotBtn) return;
-    _screenshotBtn.style.top = "";
-    _screenshotBtn.style.bottom = 12 + (toolbarH || 0) + "px";
+  // ---------- 截图桥接：由父页右上角菜单触发，把当前Terminal画面压缩后放进浏览器剪贴板 ----------
+  // 父页在用户点击菜单手势里同步调用 window.__shellgateCaptureScreenshot()，
+  // 拿到 Promise 后直接在父页调用 navigator.clipboard.write()，避免跨 frame 丢失用户手势
+  //（Safari / Chrome 均要求在触发点击的文档内发起剪贴板写入）。
+  function installScreenshotBridge(term) {
+    window.__shellgateCaptureScreenshot = function () {
+      var canvas = captureTerminalCanvas(term);
+      report("screenshot-capture", { layers: canvas._layerCount, w: canvas.width, h: canvas.height });
+      return {
+        jpegPromise: compressCanvasToBlob(canvas, MAX_IMAGE_BYTES),
+        pngPromise: canvasToBlob(canvas, "image/png"),
+        reportWrite: function (detail) {
+          report("screenshot-write", detail);
+        },
+      };
+    };
   }
 
   // 一次性的纯文字提示条（不可点，几秒后自动消失）。与剪贴板那条提示条的区别是：
@@ -870,40 +813,29 @@
     }, 5000);
   }
 
-  function flashButton(btn, text) {
-    var original = btn.textContent;
-    btn.textContent = text;
-    setTimeout(function () {
-      btn.textContent = original;
-    }, 1200);
-  }
-
   // 依次把 xterm 各渲染层（WebGL 下通常是文字层 + 光标层；canvas 渲染器下
   // 还有选区/链接）按 DOM 顺序合成到一张离屏 canvas，得到当前Terminal完整画面。
   // WebGL 能读到非黑像素，靠的是文件顶部的 preserveDrawingBuffer 补丁。
   function captureTerminalCanvas(term) {
-    return new Promise(function (resolve, reject) {
-      var screen = term.element && term.element.querySelector(".xterm-screen");
-      var layers = screen ? screen.querySelectorAll("canvas") : [];
-      if (!layers.length) {
-        // 几乎只有一种到法：WebGL 上下文丢失后 ttyd 把 WebglAddon dispose 掉、
-        // 回落到 DOM 渲染器（见 AGENTS.md 渲染器那条）。此时Terminal本身照常能用，
-        // 用户不会想到要刷新，只会看到截图按钮一直失败——所以必须给出可执行的提示。
-        reject(new Error("The renderer has fallen back. Reload the page to restore screenshots."));
-        return;
-      }
-      var w = layers[0].width;
-      var h = layers[0].height;
-      var out = document.createElement("canvas");
-      out.width = w;
-      out.height = h;
-      var ctx = out.getContext("2d");
-      for (var i = 0; i < layers.length; i += 1) {
-        ctx.drawImage(layers[i], 0, 0);
-      }
-      out._layerCount = layers.length; // 诊断用：确认真的抓到了画面图层，不是空画布
-      resolve(out);
-    });
+    var screen = term.element && term.element.querySelector(".xterm-screen");
+    var layers = screen ? screen.querySelectorAll("canvas") : [];
+    if (!layers.length) {
+      // 几乎只有一种到法：WebGL 上下文丢失后 ttyd 把 WebglAddon dispose 掉、
+      // 回落到 DOM 渲染器（见 AGENTS.md 渲染器那条）。此时Terminal本身照常能用，
+      // 用户不会想到要刷新，只会看到截图一直失败——所以必须给出可执行的提示。
+      throw new Error("The renderer has fallen back. Reload the page to restore screenshots.");
+    }
+    var w = layers[0].width;
+    var h = layers[0].height;
+    var out = document.createElement("canvas");
+    out.width = w;
+    out.height = h;
+    var ctx = out.getContext("2d");
+    for (var i = 0; i < layers.length; i += 1) {
+      ctx.drawImage(layers[i], 0, 0);
+    }
+    out._layerCount = layers.length; // 诊断用：确认真的抓到了画面图层，不是空画布
+    return out;
   }
 
   // canvas.toBlob 的 Promise 封装；编码失败（比如某些浏览器对巨图编 PNG 报错）
@@ -1765,7 +1697,6 @@
     } else {
       document.body.appendChild(toolbar);
     }
-    placeScreenshotAboveToolbar(MOBILE_TOOLBAR_MIN_HEIGHT);
     installTouchScroll(term);
     installTapToFocus(term);
     installMobileLayout(term, toolbar, container);
@@ -2272,7 +2203,6 @@
       var key = Math.round(containerRect.width) + ":" + Math.round(containerRect.height) + ":" + toolbarH;
       if (key === lastLayoutKey) return;
       lastLayoutKey = key;
-      placeScreenshotAboveToolbar(toolbarH);
       tightFitTerminal(term, container);
       report("mobile-layout", {
         containerH: Math.round(containerRect.height),

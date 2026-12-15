@@ -1,11 +1,8 @@
 package server
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
-	"log"
 	"net/http"
 	"strings"
 	"time"
@@ -24,18 +21,8 @@ func (s *Server) handleSession(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	defer func() {
-		if err := r.Body.Close(); err != nil {
-			log.Printf("关闭会话请求正文失败: %v", err)
-		}
-	}()
-	body, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
-	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"message": "Could not read request"})
-		return
-	}
 	var req sessionRequest
-	if err := json.Unmarshal(body, &req); err != nil || strings.TrimSpace(req.AccessToken) == "" {
+	if err := readJSON(r, &req); err != nil || strings.TrimSpace(req.AccessToken) == "" {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"message": "Missing access token"})
 		return
 	}
@@ -110,6 +97,10 @@ func (s *Server) mintSessionWithFactors(id *authkit.Identity, verifiedVersion, f
 }
 
 func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodGet && strings.EqualFold(r.Header.Get("Sec-Fetch-Site"), "cross-site") {
+		http.Error(w, "Cross-site request denied", http.StatusForbidden)
+		return
+	}
 	http.SetCookie(w, s.sessionCookie("", -1))
 	if _, err := r.Cookie(s.cfg.CookieName + "_totp"); err == nil {
 		http.SetCookie(w, s.totpCookie("", -1))

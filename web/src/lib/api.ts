@@ -1,3 +1,5 @@
+import { replaceLocation } from './navigation'
+
 export class APIError extends Error {
   readonly status: number
   readonly code: string
@@ -25,11 +27,21 @@ export async function requestJSON<T>(path: string, options: RequestInit = {}): P
     ...options,
     headers,
   })
-  const body = (await response.json().catch(() => ({}))) as ErrorPayload & T
-  if (!response.ok) {
-    throw new APIError(body.message || 'Request failed. Please try again.', response.status, body.code)
+  if (response.status === 204) {
+    return {} as T
   }
-  return body
+  let body: (ErrorPayload & T) | null = null
+  try {
+    body = (await response.json()) as ErrorPayload & T
+  } catch {
+    if (response.ok) {
+      throw new APIError('Invalid server response. Please try again.', response.status)
+    }
+  }
+  if (!response.ok) {
+    throw new APIError(body?.message || 'Request failed. Please try again.', response.status, body?.code)
+  }
+  return (body ?? {}) as T
 }
 
 export async function workspaceAPI<T>(path: string, options: RequestInit = {}): Promise<T> {
@@ -37,7 +49,7 @@ export async function workspaceAPI<T>(path: string, options: RequestInit = {}): 
     return await requestJSON<T>(path, options)
   } catch (error) {
     if (error instanceof APIError && error.status === 401) {
-      window.location.replace('/login')
+      replaceLocation('/login')
     }
     throw error
   }

@@ -312,7 +312,7 @@ func (s *Store) CreateTOTPChallenge(ch TOTPChallenge) error {
 		if state.LockedUntil > time.Now().Unix() {
 			return ErrTOTPLocked
 		}
-		if err := s.expireTOTPChallenges(tx); err != nil {
+		if err := s.expireTOTPChallenges(tx, state.Email); err != nil {
 			return err
 		}
 		var count int
@@ -329,20 +329,19 @@ func (s *Store) CreateTOTPChallenge(ch TOTPChallenge) error {
 		return s.audit(tx, state.Email, "totp.challenge.create", ch.Hash)
 	})
 }
-func (s *Store) expireTOTPChallenges(tx *sql.Tx) error {
-	rows, err := tx.Query(s.q(`SELECT token_hash,email FROM totp_login_challenges WHERE expires_at<=? ORDER BY token_hash LIMIT 100`), time.Now().Unix())
+func (s *Store) expireTOTPChallenges(tx *sql.Tx, email string) error {
+	rows, err := tx.Query(s.q(`SELECT token_hash FROM totp_login_challenges WHERE email=? AND expires_at<=? ORDER BY token_hash LIMIT 100`), email, time.Now().Unix())
 	if err != nil {
 		return err
 	}
-	type expired struct{ hash, email string }
-	var old []expired
+	var old []string
 	for rows.Next() {
-		var item expired
-		if err := rows.Scan(&item.hash, &item.email); err != nil {
+		var hash string
+		if err := rows.Scan(&hash); err != nil {
 			_ = rows.Close()
 			return err
 		}
-		old = append(old, item)
+		old = append(old, hash)
 	}
 	if err := rows.Err(); err != nil {
 		_ = rows.Close()
@@ -351,11 +350,11 @@ func (s *Store) expireTOTPChallenges(tx *sql.Tx) error {
 	if err := rows.Close(); err != nil {
 		return err
 	}
-	for _, item := range old {
-		if _, err := tx.Exec(s.q(`DELETE FROM totp_login_challenges WHERE token_hash=?`), item.hash); err != nil {
+	for _, hash := range old {
+		if _, err := tx.Exec(s.q(`DELETE FROM totp_login_challenges WHERE token_hash=?`), hash); err != nil {
 			return err
 		}
-		if err := s.audit(tx, "system", "totp.challenge.expire", item.hash); err != nil {
+		if err := s.audit(tx, "system", "totp.challenge.expire", hash); err != nil {
 			return err
 		}
 	}
@@ -375,12 +374,13 @@ const challengeColumns = `token_hash,email,user_id,password_version,factor_versi
 func (s *Store) TOTPChallenge(hash string) (*TOTPChallenge, error) {
 	return scanTOTPChallenge(s.db.QueryRow(s.q(`SELECT `+challengeColumns+` FROM totp_login_challenges WHERE token_hash=?`), hash))
 }
-func (s *Store) ConsumeTOTPChallenge(hash, recoveryHash string, check TOTPCheck) (ch *TOTPChallenge, err error) {
-	ch, err = s.TOTPChallenge(hash)
+func (s *Store) ConsumeTOTPChallenge(hash, recoveryHash string, check TOTPCheck) (*TOTPChallenge, error) {
+	initial, err := s.TOTPChallenge(hash)
 	if err != nil {
 		return nil, err
 	}
-	err = s.withTOTP(ch.Email, false, func(tx *sql.Tx, state *TOTPState) error {
+	var consumed *TOTPChallenge
+	err = s.withTOTP(initial.Email, false, func(tx *sql.Tx, state *TOTPState) error {
 		query := `SELECT ` + challengeColumns + ` FROM totp_login_challenges WHERE token_hash=?`
 		if s.dialect == dialectPostgres {
 			query += ` FOR UPDATE`
@@ -396,6 +396,9 @@ func (s *Store) ConsumeTOTPChallenge(hash, recoveryHash string, check TOTPCheck)
 		if current.PasswordVersion != "" {
 			var version string
 			if err := tx.QueryRow(s.q(`SELECT version FROM account_passwords WHERE email=?`), state.Email).Scan(&version); err != nil {
+				if errors.Is(err, sql.ErrNoRows) {
+					return ErrTOTPState
+				}
 				return err
 			}
 			if version != current.PasswordVersion {
@@ -408,9 +411,16 @@ func (s *Store) ConsumeTOTPChallenge(hash, recoveryHash string, check TOTPCheck)
 		if _, err := tx.Exec(s.q(`DELETE FROM totp_login_challenges WHERE token_hash=?`), hash); err != nil {
 			return err
 		}
-		return s.audit(tx, state.Email, "totp.challenge.consume", hash)
+		if err := s.audit(tx, state.Email, "totp.challenge.consume", hash); err != nil {
+			return err
+		}
+		consumed = current
+		return nil
 	})
-	return
+	if err != nil {
+		return nil, err
+	}
+	return consumed, nil
 }
 func (s *Store) ResetTOTP(email string) error {
 	return s.withTOTP(email, false, func(tx *sql.Tx, state *TOTPState) error {

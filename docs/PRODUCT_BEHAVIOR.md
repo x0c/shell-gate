@@ -58,7 +58,7 @@ Current standalone configuration and deployment requirements are defined in [sta
   - 端到端（按键 → 回显）：只有终端 iframe 里测得到，`enhance.js` 在 ttyd 的 WebSocket 上做单时钟往返，经 `postMessage` 递给父页汇总。
   - **一律用「同一个时钟上取两次时间」算往返，不要用发送方时间戳**：两端系统时钟不同步，单向时延不可信；WebSocket 又没有请求-响应语义，浏览器 API 也不暴露原生 ping/pong，往返只能自己构造。
   - **代理字节必须在 `net.Conn` 这层统计**：ttyd 走 WebSocket，反代在 101 之后就退化成裸字节对拷，`ModifyResponse` 之类的响应钩子**完全看不到终端流量**。所以 `newTTYDProxy` 自带 `Transport`，拨号口既做握手采样又把连接包成 `countingConn`。这个包装层有两条硬性约束：**不能实现 `ReadFrom`/`WriteTo`**（那两条快路径会绕开 `Read`/`Write` 直接搬字节，统计就漏了），**必须转发 `CloseWrite`**（反代靠它做 TCP 半关闭，吞掉上游收不到 EOF）。自带 Transport 还必须 `ForceAttemptHTTP2: false`——WebSocket 升级只能走 HTTP/1.1。**动过 Transport 就必须真连一次验 101 握手**，单测覆盖不到升级路径。
-  - **上游探测必须带 `X-Webauth-User`**：ttyd 用 `-H X-Webauth-User` 鉴权，不带身份只回 407，量到的是「被拒绝」的耗时、走不到真实处理路径。身份取白名单里字典序最小的邮箱（`Config.probeIdentity`，保证重启后口径一致）。探首页不会 fork shell，只有 `/ws` 才会。
+  - **上游探测必须带 `X-Webauth-User` 且打 `GET /token`**：ttyd 用 `-H X-Webauth-User` 鉴权，不带身份只回 407，量到的是「被拒绝」的耗时、走不到真实处理路径。身份取白名单里字典序最小的邮箱（`Config.probeIdentity`，保证重启后口径一致）。探测打 `GET /token`（~13 B JSON，不 fork shell，ttyd 与 winpty 均支持并做同样鉴权），禁止打 `/`（ttyd `/` 含 ~191 KB gzipped 前端，且 ttyd 1.7.7 对 `HEAD /` 仍会回传完整 ~730 KB 正文，`tsl0922/ttyd#1447`）。
   - **ttyd 的客户端命令是二进制，不是字符串（血的教训）**：协议是「1 字节命令码 + 载荷」（`'0'` 输入、`'1'` 改窗口大小、`'2'/'3'` 暂停恢复），但 ttyd 1.7.x 用 `TextEncoder` 编码成 `Uint8Array` 再发。第一版回显计时只判 `typeof data === "string"`，结果**一条输入帧都认不出来、样本恒为 0**，代码看着完全正常。识别统一走 `ttydInputFrameSize()`，字符串与二进制两种形态都认，已有单测守着。
   - **回显计时的「安静门槛」不能定高**：屏幕连续刷屏时收到的下一帧未必是这次按键的回显（会把时延测偏低），所以要求终端安静一小段才起表。但门槛定成 200ms 时，正常打字速度下几乎每一击都被跳过（实测 20 次按键只落 1 个样本）；降到 80ms 后 20/20 全中，同时仍挡得住刷屏。
   - 浏览器每 20s 把自己那两段推到 `/api/netmon/sample` 归档，快照里一并返回；`netmon-sample` 与 `perf-sample` 一样落 `perf-log.ndjson`，不污染功能埋点。

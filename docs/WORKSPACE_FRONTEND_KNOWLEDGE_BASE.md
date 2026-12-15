@@ -2,9 +2,8 @@
 
 Current standalone requirements are authoritative in [architecture](ARCHITECTURE.md) and [deployment](DEPLOYMENT.md): local passkeys and SQLite are defaults; PostgreSQL, external authentication and wake/presence are optional. Earlier fleet-specific examples below are historical context. Server session, proxy, tab and preset handlers now reside in separate files.
 > 领域：工作台外壳与终端增强脚本的全部前端行为。真相源文件为
-> `web/workspace.html` 与 `web/src/`（React 工作台源码），以及
-> `internal/server/web/enhance.js`（增强脚本）。`internal/server/web/workspace.html`
-> 是 Vite 构建产物，不能直接手改。
+> `internal/server/web/workspace.html`（工作台）与
+> `internal/server/web/enhance.js`（增强脚本）。
 > 本文档只收录前端行为与契约；服务端反代/配置/会话、netmon 服务端采样、
 > Mac 唤醒链路只写到"前端约定的 URL 参数与 postMessage 契约"为止，
 > 细节各自归属对应领域文档。结论复用下列设计与排查记录，不重写：
@@ -18,17 +17,15 @@ Current standalone requirements are authoritative in [architecture](ARCHITECTURE
 | # | 条目 | 内容 |
 |---|------|------|
 | 1 | 北极星 | 自托管浏览器终端门禁：登录后进多 Tab 工作台，终端画面由 ttyd 渲染、门禁注入的增强脚本负责贴边、主题、键盘、剪贴板、断线恢复与可观测 |
-| 2 | 外壳真相源 | `web/workspace.html` 与 `web/src/` 是顶栏/Tab 条/主题/键盘高度/菜单/悬浮小窗的源码；`internal/server/web/` 中的 HTML 是嵌入产物 |
+| 2 | 外壳真相源 | `internal/server/web/workspace.html` 是顶栏/Tab 条/主题/键盘高度/菜单/悬浮小窗的唯一负责人 |
 | 3 | 增强脚本真相源 | `internal/server/web/enhance.js` 只在存在 `window.term` 的终端页生效，其余 HTML 静默跳过 |
-| 4 | 顶栏铁律 | 单行紧凑：机器 pill＋启动器 \| Tab 条（占余量横滚）\| 右上角单一 ⋯ 菜单（主题/网络/预置/修复显示/账号安全）；Tab 增多只横向滚动，禁换行撑高 |
+| 4 | 顶栏铁律 | 单行紧凑：机器 pill＋启动器 \| Tab 条（占余量横滚）\| 右上角单一 ⋯ 菜单（主题/网络/预置/截图/修复显示/账号安全）；Tab 增多只横向滚动，禁换行撑高 |
 | 5 | 主题铁律 | 父页唯一真相源，三档 `auto`/`light`/`dark`，`postMessage` 广播，iframe 内禁自算、禁重载换肤 |
 | 6 | 键盘铁律 | `workspace.html` 用 `visualViewport` 独占高度管理，首次升起锁 `--app-height`，键盘开合禁改行列 |
 | 7 | 贴边铁律 | `tightFitTerminal()` 指纹＝容器盒＋`cols`/`rows`＋`.xterm-screen` 尺寸，量前先清 `transform` |
 | 8 | 渲染器策略 | 默认 `?rendererType=canvas`，中文正确优先于 WebGL 约 44ms 绘制收益；`preserveDrawingBuffer` 猴补丁保留作双保险 |
 | 9 | 断线恢复 | `disableReconnect=true` 关 ttyd 自带，`installConnectionKeeper()` 以 `location.reload()` 统一恢复，60s/5 次护栏 |
 | 10 | 回显口径 | 安静门槛 80ms 起表，`isTerminalQueryOnlyFrame()` 排除查询帧，`ECHO_ATTRIBUTION_MS`(600ms) 丢弃无归因样本 |
-
-The standalone Vite build must reproduce its checked-in embedded pages. A 2026-11-30 release check found manually inserted favicon links in the generated login, workspace and edge pages, but no corresponding source links or assets; regenerating removed the broken references. Add a product's canonical favicon through the source and include its actual assets before rebuilding, rather than editing generated HTML. The favicon itself remains a separate follow-up.
 
 ## §1 业务概念与正文用词
 
@@ -119,7 +116,7 @@ sequenceDiagram
   不要加回任何中间层。
 - 窄屏（`max-width:760px`）隐藏 `.machines/.launchers`，改走左 ☰ 菜单
   （机器＋启动项）；右上角工具入口在桌面与窄屏统一收成单个 ⋯ 按钮
-  （`#btnMoreMenu`：主题/网络/预置/修复显示/账号安全），桌面使用 `32px` 紧凑尺寸、
+  （`#btnMoreMenu`：主题/网络/预置/截图/修复显示/账号安全），桌面使用 `32px` 紧凑尺寸、
   窄屏保持 `44px` 触控尺寸。左 ☰ 菜单与顶栏启动器渲染同一份数据，仍是一层直达。
 - 菜单必须挂在 `.top-shell` 上、与 `.top` 兄弟（`#launchMenu`/`#moreMenu`
   均在 `header.top` 之外）。`.top` 的 `overflow:hidden` 会把写在其内部的
@@ -253,20 +250,22 @@ sequenceDiagram
 - 护栏：80ms 内发生过真实 `keyCode=32` 空格 `keydown` 则放行，避免物理空格
   被送成双份。
 
-### §3.8 `installScreenshotButton()` —— 场景：一键把当前终端画面存进系统剪贴板
+### §3.8 `installScreenshotBridge()` —— 场景：一键把当前终端画面存进系统剪贴板
 
-- 触发器：终端页右下角 📷 按钮 `click`。
-- 链路：`captureTerminalCanvas()` 按 DOM 顺序合成 `.xterm-screen` 下全部
-  canvas 图层 → `compressCanvasToBlob()` 二分 JPEG 质量压到 500KB 上限
-  （`MAX_IMAGE_BYTES`，质量下限仍超限则 0.7 缩尺寸重试）→ 同一
-  `ClipboardItem` 带 `image/jpeg`＋`image/png` 双格式 `write()`。
-- 双格式原因：Safari 的 `clipboard.write()` 只认 `image/png` 不认
-  `image/jpeg`；目标 App 自挑支持格式。`canvasToBlob()` 编码失败 resolve
-  `null` 而非 reject，把 PNG 当可选兼容格式处理。
+- 触发器：顶栏右上角 `⋯` 菜单的「Copy screenshot」（`#menuScreenshot`）。
+  已移除终端页右下角悬浮 📷 按钮，避免遮挡终端右下角内容。
+- 链路：父页点击手势内同步调用同源 iframe 暴露的 `window.__shellgateCaptureScreenshot()` →
+  `captureTerminalCanvas()` 按 DOM 顺序同步合成 `.xterm-screen` 下全部 canvas 图层 →
+  `canvasToBlob(canvas, "image/png")` 与 `compressCanvasToBlob()`（二分 JPEG 质量压到
+  500KB 上限 `MAX_IMAGE_BYTES`）并行编码 → 父页在同一用户手势里调用
+  `navigator.clipboard.write()` 写入 `image/png`（仅当 `ClipboardItem.supports("image/jpeg")`
+  为真时附带 `image/jpeg`，避免 Chromium 对不支持的 `image/jpeg` 抛 `NotAllowedError`），
+  成败经工作台 toast 反馈并上报 `screenshot-capture`/`screenshot-write`。
+- 父页写剪贴板原因：Safari/Chrome 均要求在用户点击手势内发起剪贴板写入；由父页菜单触发
+  并直接在父页以 Promise 形式写入 `ClipboardItem` 可保住用户手势，且全浏览器兼容 `image/png`。
 - 护栏：`.xterm-screen` 下无 canvas（WebGL 上下文丢失后 ttyd 回落 DOM）
-  则 reject 并提示"刷新页面即可恢复截图"，不在控制台悄悄报错；
-  `mousedown`/`touchstart` 上 `preventDefault()`，点截图不收 iOS 键盘；
-  截图按钮位置由 `placeScreenshotAboveToolbar()` 抬到快捷键栏之上。
+  则抛错并提示"The renderer has fallen back. Reload the page to restore screenshots."，
+  不在控制台悄悄报错；触摸设备上触发后由父页恢复终端焦点，不收起软键盘。
 
 ### §3.9 `installImagePasteBridge()` —— 场景：剪贴板图片压缩后送进内嵌 agent
 
@@ -371,8 +370,7 @@ sequenceDiagram
 - 触发器：`shouldEnableMobileUX()`（`pointer:coarse` 且 `hover:none` 双判）
   才装；桌面窄窗/触控板/触屏属性一律不开，否则栏卡画面中间挡操作。
 - 装配：`installMobileStyles()` → `buildMobileToolbar()` →
-  `placeScreenshotAboveToolbar()` → `installTouchScroll()` →
-  `installTapToFocus()` → `installMobileLayout()`，并报
+  `installTouchScroll()` → `installTapToFocus()` → `installMobileLayout()`，并报
   `mobile-chrome-enabled`。
 - 护栏：总装之外不散装调用；是否启用只看这一处双判，不另加宽度/触点启发式。
 

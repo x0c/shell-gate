@@ -24,16 +24,33 @@ export async function probeEdge(origin: string, timeoutMs = PROBE_TIMEOUT_MS): P
   }
 }
 
-export async function chooseEdge(edges: Edge[], preferred: string | null): Promise<string | null> {
-  if (preferred && edges.some((edge) => edge.host === preferred)) {
-    const ms = await probeEdge(`https://${preferred}`)
-    if (ms !== null) return preferred
+export function validEdgeOrigin(edge: Pick<Edge, 'host' | 'origin'>): string | null {
+  const raw = edge.origin || `https://${edge.host}`
+  try {
+    const parsed = new URL(raw)
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return null
+    if (parsed.username || parsed.password || parsed.pathname !== '/' || parsed.search || parsed.hash) return null
+    return parsed.origin
+  } catch {
+    return null
   }
+}
+
+export async function chooseEdge(edges: Edge[], preferred: string | null): Promise<string | null> {
+  const preferredEdge = preferred ? edges.find((edge) => edge.host === preferred) : undefined
+  if (preferredEdge) {
+    const origin = validEdgeOrigin(preferredEdge)
+    if (origin && (await probeEdge(origin)) !== null) return preferredEdge.host
+  }
+  const candidates = edges.filter((edge) => edge.host !== preferredEdge?.host)
   const results = await Promise.all(
-    edges.map(async (edge) => ({
-      host: edge.host,
-      ms: await probeEdge(edge.origin || `https://${edge.host}`),
-    })),
+    candidates.map(async (edge) => {
+      const origin = validEdgeOrigin(edge)
+      return {
+        host: edge.host,
+        ms: origin ? await probeEdge(origin) : null,
+      }
+    }),
   )
   let best: { host: string; ms: number } | null = null
   for (const result of results) {

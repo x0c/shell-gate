@@ -23,6 +23,7 @@ Read documents whose described contents are relevant before making decisions or 
 - [docs/design/2026-09-09-wake-suppress-when-home.md](docs/design/2026-09-09-wake-suppress-when-home.md): Optional presence adapter and wake suppression.
 - [docs/design/2026-11-24-native-agent-tunnel.md](docs/design/2026-11-24-native-agent-tunnel.md): Native HTTPS/WSS reverse tunnel (`shell-gate agent`) over TCP 443 for terminal, wake, lease and presence traffic.
 - [docs/MAC_UPSTREAM_GUIDE.md](docs/MAC_UPSTREAM_GUIDE.md): Mac terminal build, LaunchAgent, firewall and optional wake/lease setup.
+- [docs/WINDOWS_UPSTREAM_GUIDE.md](docs/WINDOWS_UPSTREAM_GUIDE.md): Native Windows ConPTY terminal upstream (`shell-gate pty` and `shell-gate agent --ttyd builtin`), Scheduled Task installer and acceptance checks.
 - [docs/troubleshooting/TROUBLESHOOTING_INDEX.md](docs/troubleshooting/TROUBLESHOOTING_INDEX.md): Verified terminal and transport troubleshooting, including Mac wake with home-LAN ARP checks.
 - [SECURITY.md](SECURITY.md): Threat model, dependency assessment and private reporting.
 - [CONTRIBUTING.md](CONTRIBUTING.md): Development and release checks.

@@ -60,7 +60,7 @@ irm https://raw.githubusercontent.com/x0c/shell-gate/main/scripts/install.ps1 | 
 $env:SHELL_ALLOWED_EMAILS='you@example.com'; $env:SHELL_TTYD_URL='http://127.0.0.1:7681'; shell-gate serve
 ```
 
-在另一个终端使用相同的环境变量运行 `shell-gate invite --email you@example.com`，然后打开上面的本机登录页面。如果找不到 `shell-gate` 命令，把安装器显示的目录加入 `PATH`。[发行下载](https://github.com/x0c/shell-gate/releases/latest)提供 macOS、Linux 和 Windows 的 amd64、arm64 程序及校验和。Windows 上的网关连接 Unix 主机或容器中的终端服务。
+在另一个终端使用相同的环境变量运行 `shell-gate invite --email you@example.com`，然后打开上面的本机登录页面。如果找不到 `shell-gate` 命令，把安装器显示的目录加入 `PATH`。[发行下载](https://github.com/x0c/shell-gate/releases/latest)提供 macOS、Linux 和 Windows 的 amd64、arm64 程序及校验和。Windows 主机也可通过内置原生 ConPTY（`shell-gate pty` 或 `shell-gate agent --ttyd builtin`）直接作为终端上游接入，详见 [Windows 上游指南](docs/WINDOWS_UPSTREAM_GUIDE.md)。
 
 ### 添加更多服务器
 
@@ -86,4 +86,4 @@ $env:SHELL_ALLOWED_EMAILS='you@example.com'; $env:SHELL_TTYD_URL='http://127.0.0
 | [subswap](https://github.com/x0c/subswap) | 查看编程助手的剩余额度，不退出登录就能换账号。 |
 | [agentsync](https://github.com/x0c/agentsync) | 在不同编程助手之间同步技能和配置。 |
 | [agent-doc-skills](https://github.com/x0c/agent-doc-skills) | 建立和维护方便查找的项目知识库。 |
-| [sesskit](https://github.com/x0c/sesskit) | 解析和导出本地编程助手的会话记录。 |
+| [seshkit](https://github.com/x0c/seshkit) | 解析和导出本地编程助手的会话记录。 |

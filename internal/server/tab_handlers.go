@@ -8,6 +8,15 @@ import (
 	"strings"
 )
 
+const (
+	maxLabelLen   = 128
+	maxCommandLen = 4096
+)
+
+func validUserText(s string, maxLen int) bool {
+	return len(s) <= maxLen && strings.IndexByte(s, 0) < 0
+}
+
 type createTabBody struct {
 	PresetID string `json:"presetId"`
 	Title    string `json:"title"`
@@ -28,6 +37,10 @@ func (s *Server) handleCreateTab(w http.ResponseWriter, r *http.Request) {
 	}
 	title := strings.TrimSpace(body.Title)
 	command := strings.TrimSpace(body.Command)
+	if !validUserText(title, maxLabelLen) || !validUserText(command, maxCommandLen) {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"message": "Invalid tab title or command"})
+		return
+	}
 	// 机器优先级：预置绑定 > 请求指定 > 默认机器。
 	machine := strings.TrimSpace(body.Machine)
 	if machine == "" {
@@ -104,7 +117,7 @@ func (s *Server) handleListTabs(w http.ResponseWriter, r *http.Request) {
 	}
 	tabs, err := s.tabs.ListFor(id.Email)
 	if err != nil {
-		writeJSON(w, 503, map[string]string{"message": "Could not restore tabs; try again"})
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"message": "Could not restore tabs; try again"})
 		return
 	}
 	items := make([]map[string]string, 0, len(tabs))
@@ -126,14 +139,18 @@ func (s *Server) handleDeleteTab(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	tabID := r.PathValue("id")
-	tab, exists := s.tabs.Get(tabID)
-	if !exists || !strings.EqualFold(tab.Email, id.Email) {
+	tab, err := s.tabs.Get(tabID)
+	if err != nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"message": "Could not close tab; try again"})
+		return
+	}
+	if tab == nil || !strings.EqualFold(tab.Email, id.Email) {
 		writeJSON(w, http.StatusNotFound, map[string]string{"message": "Tab not found"})
 		return
 	}
 	deleted, err := s.tabs.Delete(id.Email, tabID)
 	if err != nil {
-		writeJSON(w, 503, map[string]string{"message": "Could not close tab; try again"})
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"message": "Could not close tab; try again"})
 		return
 	}
 	if !deleted {
@@ -160,8 +177,12 @@ func (s *Server) handleTermProxy(w http.ResponseWriter, r *http.Request, email s
 		http.NotFound(w, r)
 		return
 	}
-	tab, ok := s.tabs.Get(tabID)
-	if !ok || !strings.EqualFold(tab.Email, email) {
+	tab, err := s.tabs.Get(tabID)
+	if err != nil {
+		http.Error(w, "Workspace storage unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	if tab == nil || !strings.EqualFold(tab.Email, email) {
 		http.NotFound(w, r)
 		return
 	}

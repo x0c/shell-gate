@@ -4,7 +4,7 @@ A Mac is an optional ttyd upstream, not a required part of ShellGate. Keep the t
 
 ## Install
 
-From the repository on macOS, run `bash deploy/mac/install-mac-upstream.sh`. It builds the pinned ttyd 1.7.7 + libwebsockets 4.3.10 combination with WebSocket compression, renders a user-specific LaunchAgent and starts it. Homebrew, build tools and Python 3 are installation dependencies; they are not remote runtime services. Binding defaults to `127.0.0.1:7681`. `TTYD_ADDR` may select an operator-controlled private interface. Restrict that interface to your gateway before exposing it. The installer does not alter SSH or firewall policy.
+From the repository on macOS, run `bash deploy/mac/install-mac-upstream.sh`. It builds the pinned ttyd 1.7.7 + libwebsockets 4.3.10 combination with WebSocket compression, renders a user-specific LaunchAgent and starts it. Homebrew, build tools and Python 3 are installation dependencies; they are not remote runtime services. Binding defaults to `127.0.0.1:7681`. `TTYD_ADDR` may select an operator-controlled private interface, such as an overlay address that gateways use for direct fallback. Restrict that interface to your gateways before exposing it, as described below. Binding to loopback only is not an alternative when the gateway fallback is required, because it removes that path. The installer does not alter SSH or firewall policy.
 
 `--no-start` renders the scripts and LaunchAgent without building or starting a service. The plist template is not installable directly: launchd does not expand home variables in paths. The installer uses plist serialization to safely write real local paths, including homes containing spaces. Generated files stay on the operator's machine and must not be committed.
 
@@ -15,6 +15,31 @@ The LaunchAgent supervises clean and abnormal exits. The wrapper waits for the c
 Do not replace the pinned build with Homebrew libwebsockets 5.0: its default build omits extensions, while enabling them reproduced compressed-paste disconnects. Keep both directions tested using `deploy/mac/check-ttyd-compression.py`. Do not reduce output refresh rate or merge terminal frames to hide transport problems. See [compression troubleshooting](troubleshooting/2026-09-10-mac-corral-line-by-line-refresh.md).
 
 The trusted identity header is not an independent network authentication mechanism. Do not publish ttyd on the internet. Review `deploy/mac/pf-ttyd-restrict.conf` as an example, substitute your own addresses, validate it, then apply it explicitly with `enable-remote-and-pf.sh YOUR_CONFIG`. This changes only the supplied anchor; it does not infer topology or replace SSH access rules. `harden-upstream-security.sh --key-access-verified` is a separate operator action that disables password SSH after a working key login has been verified.
+
+**Allowlist scope.** The allowlist must admit every legitimate caller of ttyd on this upstream and nothing else:
+
+- each gateway's overlay address, used for the direct fallback while the agent tunnel to that gateway is down; and
+- the upstream's own overlay address, which the local `shell-gate agent` dials through `--ttyd` / `SHELL_AGENT_TTYD`. That connection stays on loopback. pf rules without an interface filter also match loopback traffic, so a gateway-only allowlist can drop the tunnel-backed terminal path. The reviewed template scopes this self-exemption to `lo0` (not a source-address match), so it cannot admit a spoofed packet from another member.
+
+**Verification after applying a reviewed config.** Use `GET /` for the header test only. A WebSocket upgrade against a production upstream opens a login shell.
+
+1. From a non-gateway overlay peer, `GET /` with `X-Webauth-User` must time out or be refused, not return 200.
+2. From a gateway, `GET /` with the header must still return 200.
+3. With the agent tunnel connected, a terminal opened through a gateway must still upgrade (101).
+
+**Persistence.** `enable-remote-and-pf.sh` runs `pfctl -e` for the current boot only. Apple's boot job `com.apple.pfctl` runs `pfctl -f /etc/pf.conf` without `-e`, so it does not guarantee pf's enable state after boot. macOS updates have rewritten `/etc/pf.conf` and dropped the anchor reference (observed 2026-11-14; see the [2026-09-05 audit](troubleshooting/2026-09-05-dual-upstream-security-audit.md)). After each reboot and macOS update, confirm that `/etc/pf.conf` still references the `shellgate.ttyd` anchor and that `sudo pfctl -s info` reports `Status: Enabled`. A boot-time enabler is available with `--boot-enable` (below); it is not installed unless that flag is passed.
+
+**Applying a reviewed policy.** Render the policy outside the repository (it names private addresses), install it with the boot enabler, then check the result:
+
+```sh
+bash deploy/mac/render-pf-config.sh --ttyd-addr <ttyd-overlay-ip> --gateway <gateway-overlay-ip> \
+    --gateway <second-gateway-overlay-ip> --ssh-from <allowed-ssh-source> \
+    --out ~/.config/shell-gate/pf-ttyd.conf
+sudo bash deploy/mac/enable-remote-and-pf.sh --boot-enable ~/.config/shell-gate/pf-ttyd.conf
+bash deploy/mac/enable-remote-and-pf.sh --check   # with sudo, also prints runtime status and loaded rules
+```
+
+`--check` exits non-zero when a check fails. `--print-plist` prints the boot enabler for review. The renderer refuses to write inside the repository and refuses any policy that does not parse.
 
 ## Optional wake and sleep leases
 

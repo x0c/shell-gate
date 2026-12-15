@@ -63,7 +63,17 @@ func (s *Server) saveCeremony(w http.ResponseWriter, r *http.Request, c ceremony
 		delete(p.pending, old.Value)
 	}
 	if len(p.pending) >= maxCeremonies {
-		return fmt.Errorf("too many pending requests")
+		// Evict the oldest ceremony instead of rejecting all users globally.
+		var oldestKey string
+		var oldestExp time.Time
+		for k, v := range p.pending {
+			if oldestKey == "" || v.expires.Before(oldestExp) {
+				oldestKey, oldestExp = k, v.expires
+			}
+		}
+		if oldestKey != "" {
+			delete(p.pending, oldestKey)
+		}
 	}
 	key := rand.Text()
 	c.expires = now.Add(ceremonyTTL)

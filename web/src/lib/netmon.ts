@@ -76,6 +76,7 @@ export function fmtBytes(value: number | undefined): string {
 
 export function fmtDuration(seconds: number | undefined): string {
   if (!(seconds && seconds > 0)) return '—'
+  if (seconds < 60) return `${Math.floor(seconds)}s`
   const days = Math.floor(seconds / 86400)
   const hours = Math.floor((seconds % 86400) / 3600)
   const minutes = Math.floor((seconds % 3600) / 60)
@@ -116,25 +117,43 @@ function connectionInfo(): NetworkInformation {
 
 export function useNetworkMonitor(tabs: WorkspaceTab[], activeID: string | null, open: boolean) {
   const [snapshot, setSnapshot] = useState<NetSnapshot | null>(null)
+  const [snapshotError, setSnapshotError] = useState(false)
   const [gateStats, setGateStats] = useState<RttStats>(EMPTY_RTT)
   const [tabNet, setTabNet] = useState<Map<string, TabNetReport>>(new Map())
   const gateTracker = useRef(createRttTracker(120))
   const openRef = useRef(open)
   const tabsRef = useRef(tabs)
   const activeRef = useRef(activeID)
-  const tabNetRef = useRef(tabNet)
+  const tabNetRef = useRef<Map<string, TabNetReport>>(new Map())
   const id = useRef(clientID())
   openRef.current = open
   tabsRef.current = tabs
   activeRef.current = activeID
-  tabNetRef.current = tabNet
+
+  // Sync ref-buffered telemetry into React state only when the panel opens.
+  useEffect(() => {
+    if (!open) return
+    setGateStats(gateTracker.current.stats())
+    setTabNet(new Map(tabNetRef.current))
+  }, [open])
 
   useEffect(() => {
     const receive = (event: MessageEvent) => {
       if (event.origin !== window.location.origin) return
       const data = event.data as Partial<TabNetReport> & { __shellgate?: string }
       if (!data || data.__shellgate !== 'netmon' || typeof data.tabId !== 'string') return
-      setTabNet((current) => new Map(current).set(data.tabId as string, { ...data, tabId: data.tabId as string, at: Date.now() }))
+      const now = Date.now()
+      const liveIds = new Set(tabsRef.current.map((tab) => tab.id))
+      const map = tabNetRef.current
+      for (const [key, entry] of map) {
+        if (!liveIds.has(key) || now - entry.at > NET_TAB_STALE_MS * 3) {
+          map.delete(key)
+        }
+      }
+      map.set(data.tabId, { ...data, tabId: data.tabId, at: now })
+      if (openRef.current) {
+        setTabNet(new Map(map))
+      }
     }
     window.addEventListener('message', receive)
     return () => window.removeEventListener('message', receive)
@@ -143,25 +162,38 @@ export function useNetworkMonitor(tabs: WorkspaceTab[], activeID: string | null,
   useEffect(() => {
     let stopped = false
     let timer = 0
+    let controller: AbortController | null = null
     const run = async () => {
       if (stopped) return
       if (document.visibilityState === 'visible') {
+        controller = new AbortController()
         const started = performance.now()
         try {
-          const response = await fetch('/api/netmon/ping', { credentials: 'same-origin', cache: 'no-store' })
+          const response = await fetch('/api/netmon/ping', {
+            credentials: 'same-origin',
+            cache: 'no-store',
+            signal: controller.signal,
+          })
           await response.text()
           if (response.ok) gateTracker.current.add(performance.now() - started)
         } catch {
-          // Timeouts are not RTT samples.
+          // Timeouts and aborts are not RTT samples.
+        } finally {
+          controller = null
         }
-        if (!stopped) setGateStats(gateTracker.current.stats())
+        if (!stopped && openRef.current) setGateStats(gateTracker.current.stats())
       }
       if (!stopped) timer = window.setTimeout(run, openRef.current ? NET_PING_OPEN_MS : NET_PING_IDLE_MS)
     }
-    void run()
+    if (open) {
+      void run()
+    } else {
+      timer = window.setTimeout(run, NET_PING_IDLE_MS)
+    }
     return () => {
       stopped = true
       clearTimeout(timer)
+      controller?.abort()
     }
   }, [open])
 
@@ -169,12 +201,22 @@ export function useNetworkMonitor(tabs: WorkspaceTab[], activeID: string | null,
     if (!open) return
     let stopped = false
     let timer = 0
+    let controller: AbortController | null = null
     const refresh = async () => {
+      controller = new AbortController()
       try {
-        const value = await workspaceAPI<NetSnapshot>('/api/netmon')
-        if (!stopped) setSnapshot(value)
+        const value = await workspaceAPI<NetSnapshot>('/api/netmon', { signal: controller.signal })
+        if (!stopped) {
+          setSnapshot(value)
+          setSnapshotError(false)
+        }
       } catch {
-        if (!stopped) setSnapshot(null)
+        if (!stopped && !controller.signal.aborted) {
+          setSnapshot(null)
+          setSnapshotError(true)
+        }
+      } finally {
+        controller = null
       }
       if (!stopped) timer = window.setTimeout(refresh, 2000)
     }
@@ -182,11 +224,14 @@ export function useNetworkMonitor(tabs: WorkspaceTab[], activeID: string | null,
     return () => {
       stopped = true
       clearTimeout(timer)
+      controller?.abort()
     }
   }, [open])
 
   useEffect(() => {
+    let pushing = false
     const push = async () => {
+      if (pushing || document.visibilityState !== 'visible' || navigator.onLine === false) return
       const now = Date.now()
       const live = tabsRef.current
         .map((tab) => ({ tab, net: tabNetRef.current.get(tab.id) }))
@@ -195,6 +240,7 @@ export function useNetworkMonitor(tabs: WorkspaceTab[], activeID: string | null,
       if (!live.length && gate.count === 0) return
       const active = live.find((row) => row.tab.id === activeRef.current && row.net.echo)
         ?? live.find((row) => row.net.echo && row.net.echo.count > 0)
+      pushing = true
       try {
         await fetch('/api/netmon/sample', {
           method: 'POST',
@@ -203,7 +249,7 @@ export function useNetworkMonitor(tabs: WorkspaceTab[], activeID: string | null,
           body: JSON.stringify({
             clientId: id.current,
             device: window.matchMedia('(pointer: coarse)').matches ? 'mobile' : 'desktop',
-            online: navigator.onLine !== false,
+            online: true,
             netType: connectionInfo().effectiveType || '',
             gateRtt: gate,
             echoRtt: active?.net.echo,
@@ -230,6 +276,8 @@ export function useNetworkMonitor(tabs: WorkspaceTab[], activeID: string | null,
         })
       } catch {
         // Archiving diagnostics must never block terminal use.
+      } finally {
+        pushing = false
       }
     }
     const timer = window.setInterval(push, NET_PUSH_MS)
@@ -237,11 +285,13 @@ export function useNetworkMonitor(tabs: WorkspaceTab[], activeID: string | null,
   }, [])
 
   const now = Date.now()
-  const live = tabs
-    .map((tab) => ({ tab, net: tabNet.get(tab.id) }))
-    .filter((row): row is { tab: WorkspaceTab; net: TabNetReport } => Boolean(row.net && now - row.net.at < NET_TAB_STALE_MS))
+  const live = open
+    ? tabs
+        .map((tab) => ({ tab, net: tabNet.get(tab.id) }))
+        .filter((row): row is { tab: WorkspaceTab; net: TabNetReport } => Boolean(row.net && now - row.net.at < NET_TAB_STALE_MS))
+    : []
   const active = live.find((row) => row.tab.id === activeID && row.net.echo)
     ?? live.find((row) => row.net.echo && row.net.echo.count > 0)
 
-  return { snapshot, gateStats, live, activeEcho: active?.net.echo ?? null }
+  return { snapshot, snapshotError, gateStats, live, activeEcho: active?.net.echo ?? null }
 }

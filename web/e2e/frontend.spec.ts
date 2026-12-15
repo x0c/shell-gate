@@ -89,10 +89,12 @@ function currentTOTP(secret: string): string {
   return String(code).padStart(6, '0')
 }
 
-test('desktop login, terminal, themes, diagnostics and presets', async ({ page }) => {
+test('desktop login, terminal, themes, diagnostics and presets', async ({ page, context }) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write'])
   const config = await fixture()
   await login(page, true)
-  await activeTerminal(page)
+  const frame = await activeTerminal(page)
+  await expect(frame.locator('button[title="Copy terminal screenshot"]')).toHaveCount(0)
   await typeCommand(page, "printf 'SHELLGATE_E2E_OK\\n'", 'SHELLGATE_E2E_OK')
   await capture(page, 'desktop-dark')
 
@@ -101,7 +103,14 @@ test('desktop login, terminal, themes, diagnostics and presets', async ({ page }
   await page.locator('#btnMoreMenu').click()
   await expect(page.locator('[data-slot="dropdown-menu-content"][data-state="open"]')).toBeVisible()
   await expect(page.locator('[data-slot="dropdown-menu-content"][data-state="open"]')).toHaveCSS('opacity', '1')
+  await expect(page.locator('#menuScreenshot')).toBeVisible()
   await capture(page, 'desktop-more-menu')
+  await page.locator('#menuScreenshot').click()
+  await expect(page.locator('[data-slot="dropdown-menu-content"]')).toHaveCount(0)
+  await expect(page.getByText('Screenshot copied')).toBeVisible()
+
+  await page.locator('#btnMoreMenu').click()
+  await expect(page.locator('[data-slot="dropdown-menu-content"][data-state="open"]')).toBeVisible()
   await page.locator('#menuTheme').click()
   await expect(page.locator('[data-slot="dropdown-menu-content"]')).toHaveCount(0)
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'light')

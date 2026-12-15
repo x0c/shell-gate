@@ -124,16 +124,21 @@ func ansiCQuote(s string) string {
 	return "$'" + r.Replace(s) + "'"
 }
 
+const maxEnhanceHTMLBytes = 16 << 20
+
 // injectEnhanceScript 给 ttyd 返回的终端页面（text/html）注入增强脚本标签，
 // 处理响应可能带的 gzip 压缩并同步更新 Content-Length。非 HTML 响应原样放行。
 func injectEnhanceScript(resp *http.Response) error {
 	if !strings.Contains(resp.Header.Get("Content-Type"), "text/html") {
 		return nil
 	}
-	body, err := io.ReadAll(resp.Body)
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxEnhanceHTMLBytes+1))
 	_ = resp.Body.Close()
 	if err != nil {
 		return err
+	}
+	if len(body) > maxEnhanceHTMLBytes {
+		return errors.New("upstream HTML response exceeds size limit")
 	}
 
 	gzipped := strings.EqualFold(resp.Header.Get("Content-Encoding"), "gzip")
@@ -146,9 +151,9 @@ func injectEnhanceScript(resp *http.Response) error {
 			resp.ContentLength = int64(len(body))
 			return nil
 		}
-		decoded, derr := io.ReadAll(gr)
+		decoded, derr := io.ReadAll(io.LimitReader(gr, maxEnhanceHTMLBytes+1))
 		_ = gr.Close()
-		if derr != nil {
+		if derr != nil || len(decoded) > maxEnhanceHTMLBytes {
 			resp.Body = io.NopCloser(bytes.NewReader(body))
 			resp.ContentLength = int64(len(body))
 			return nil
@@ -173,13 +178,15 @@ func injectEnhanceScript(resp *http.Response) error {
 	resp.Body = io.NopCloser(bytes.NewReader(out))
 	resp.ContentLength = int64(len(out))
 	resp.Header.Set("Content-Length", strconv.Itoa(len(out)))
+	resp.Header.Del("ETag")
 	return nil
 }
 
-// insertBeforeBodyClose 把 tag 插到 </body> 之前（大小写不敏感查找）；
+// insertBeforeBodyClose 把 tag 插到 </body> 之前（ASCII 大小写不敏感查找，
+// 避免 bytes.ToLower 改变 UTF-8 字节长度或分配整份 HTML 副本）；
 // 找不到闭合标签就直接追加到末尾，保证脚本总能被加载。
 func insertBeforeBodyClose(html []byte, tag []byte) []byte {
-	idx := bytes.LastIndex(bytes.ToLower(html), []byte("</body>"))
+	idx := lastIndexFoldASCII(html, "</body>")
 	if idx < 0 {
 		out := make([]byte, 0, len(html)+len(tag))
 		out = append(out, html...)
@@ -191,4 +198,28 @@ func insertBeforeBodyClose(html []byte, tag []byte) []byte {
 	out = append(out, tag...)
 	out = append(out, html[idx:]...)
 	return out
+}
+
+func lastIndexFoldASCII(haystack []byte, needleLower string) int {
+	n := len(needleLower)
+	if n == 0 || len(haystack) < n {
+		return -1
+	}
+	for i := len(haystack) - n; i >= 0; i-- {
+		match := true
+		for j := 0; j < n; j++ {
+			b := haystack[i+j]
+			if b >= 'A' && b <= 'Z' {
+				b += 'a' - 'A'
+			}
+			if b != needleLower[j] {
+				match = false
+				break
+			}
+		}
+		if match {
+			return i
+		}
+	}
+	return -1
 }

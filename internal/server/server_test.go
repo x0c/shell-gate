@@ -25,7 +25,6 @@ import (
 
 	authkit "github.com/x0c/shell-gate/internal/auth"
 	"github.com/x0c/shell-gate/internal/server/store"
-	"github.com/x0c/shell-gate/internal/testsupport/testhook"
 
 	"github.com/golang-jwt/jwt/v5"
 )
@@ -1158,23 +1157,37 @@ func TestNetmonCountsProxiedTrafficAndHandshake(t *testing.T) {
 }
 
 // 上游 ttyd 用 X-Webauth-User 鉴权，探测不带身份只会拿到 407——量到的是「被拒绝」的耗时，
-// 走不到真实处理路径。这条用例守住探测必须带白名单身份。
+// 走不到真实处理路径。这条用例守住探测必须带白名单身份并命中轻量 GET /token 端点。
 func TestNetmonProbeCarriesTrustedIdentity(t *testing.T) {
-	seen := make(chan string, 1)
+	type seenReq struct {
+		method string
+		path   string
+		user   string
+	}
+	seen := make(chan seenReq, 1)
 	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		select {
-		case seen <- r.Header.Get(authHeaderName):
+		case seen <- seenReq{
+			method: r.Method,
+			path:   r.URL.Path,
+			user:   r.Header.Get(authHeaderName),
+		}:
 		default:
 		}
-		w.WriteHeader(http.StatusOK)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"token":""}`))
 	}))
 	defer backend.Close()
 	target, _ := url.Parse(backend.URL)
 	mon := newNetMonitor(target, 0, "operator@example.com")
 	mon.probeOnce(context.Background())
 
-	if got := <-seen; got != "operator@example.com" {
-		t.Fatalf("探测应带上白名单身份头，得到 %q", got)
+	got := <-seen
+	if got.method != http.MethodGet || got.path != "/token" {
+		t.Fatalf("probe should request GET /token, got %s %s", got.method, got.path)
+	}
+	if got.user != "operator@example.com" {
+		t.Fatalf("探测应带上白名单身份头，得到 %q", got.user)
 	}
 	snap := mon.snapshot(0)
 	if snap.Upstream.Probe.LastStatus != http.StatusOK {
@@ -1185,6 +1198,31 @@ func TestNetmonProbeCarriesTrustedIdentity(t *testing.T) {
 	}
 	if snap.Upstream.Probe.TCP.Count != 1 || snap.Upstream.Probe.TTFB.Count != 1 {
 		t.Fatal("探测应同时采到 TCP 建连与首字节两段耗时，只有分开才知道慢在Network还是慢在对端")
+	}
+}
+
+func TestProbeTargetURL(t *testing.T) {
+	cases := []struct {
+		raw  string
+		want string
+	}{
+		{raw: "http://127.0.0.1:7681", want: "http://127.0.0.1:7681/token"},
+		{raw: "http://127.0.0.1:7681/", want: "http://127.0.0.1:7681/token"},
+		{raw: "http://127.0.0.1:7681/term", want: "http://127.0.0.1:7681/term/token"},
+		{raw: "http://127.0.0.1:7681/term/", want: "http://127.0.0.1:7681/term/token"},
+		{raw: "http://win.shellgate.internal", want: "http://win.shellgate.internal/token"},
+	}
+	for _, tc := range cases {
+		u, err := url.Parse(tc.raw)
+		if err != nil {
+			t.Fatalf("parse %q: %v", tc.raw, err)
+		}
+		if got := probeTargetURL(u); got != tc.want {
+			t.Errorf("probeTargetURL(%q) = %q, want %q", tc.raw, got, tc.want)
+		}
+	}
+	if got := probeTargetURL(nil); got != "" {
+		t.Errorf("probeTargetURL(nil) = %q, want empty", got)
 	}
 }
 
@@ -1626,7 +1664,6 @@ func TestEnhanceJSSelfRepairsDisplayCorruption(t *testing.T) {
 }
 
 func TestMain(m *testing.M) {
-	testhook.ExitIfRequested()
 	os.Exit(m.Run())
 }
 
@@ -1969,8 +2006,8 @@ func TestMacTabLeaseSurvivesDisconnectUntilExplicitClose(t *testing.T) {
 		t.Fatal(err)
 	}
 	// 浏览器断线或刷新不会请求Delete接口，因此服务端 Tab 与租约必须仍在。
-	if _, exists := s.tabs.Get(body.ID); !exists || len(actions) != 1 {
-		t.Fatalf("非显式Close不应释放租约: exists=%v actions=%#v", exists, actions)
+	if gotTab, err := s.tabs.Get(body.ID); err != nil || gotTab == nil || len(actions) != 1 {
+		t.Fatalf("非显式Close不应释放租约: tab=%v err=%v actions=%#v", gotTab, err, actions)
 	}
 
 	deleteReq := withSession(httptest.NewRequest(http.MethodDelete, "/api/tabs/"+body.ID, nil), token)
@@ -2021,9 +2058,9 @@ func TestTabStoreSurvivesProcessReload(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = st2.Close() })
 	reloaded := mustTabStore(t, st2)
-	got, ok := reloaded.Get(tab.ID)
-	if !ok || got.Title != "example-tui" || got.Command != "example-tui" || got.Machine != "linux" {
-		t.Fatalf("门禁重启后必须从库恢复同一 Tab: ok=%v got=%#v", ok, got)
+	got, err := reloaded.Get(tab.ID)
+	if err != nil || got == nil || got.Title != "example-tui" || got.Command != "example-tui" || got.Machine != "linux" {
+		t.Fatalf("门禁重启后必须从库恢复同一 Tab: err=%v got=%#v", err, got)
 	}
 	listed, err := reloaded.ListFor("OPERATOR@example.com")
 	if err != nil {

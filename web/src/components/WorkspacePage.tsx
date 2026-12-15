@@ -13,6 +13,7 @@ import {
 } from '@x0c/ui'
 import {
   Activity,
+  Camera,
   Check,
   ListPlus,
   Menu,
@@ -27,7 +28,7 @@ import {
 import { useEffect, useRef, useState } from 'react'
 import { errorMessage, postBody, workspaceAPI } from '../lib/api'
 import { useNetworkMonitor } from '../lib/netmon'
-import { THEME_LABEL, toWorkspaceTab, useWorkspaceTheme } from '../lib/theme'
+import { THEME_LABEL, postThemeToFrame, toWorkspaceTab, useWorkspaceTheme } from '../lib/theme'
 import { useLiveState } from '../lib/useLiveState'
 import { focusActiveTerminal, isCoarseWorkspace, reloadMachinePanes, useWorkspaceViewport } from '../lib/viewport'
 import { lastTabOnMachine, rememberedTabOnMachine, tabAfterClose, tabsOnMachine, validActiveByMachine } from '../lib/workspace-state'
@@ -43,6 +44,16 @@ interface OpenTabArgs {
   presetId?: string
   title?: string
   command?: string
+}
+
+interface TerminalScreenshotCapture {
+  jpegPromise: Promise<Blob>
+  pngPromise: Promise<Blob | null>
+  reportWrite?: (detail: Record<string, unknown>) => void
+}
+
+interface ShellGateTerminalWindow extends Window {
+  __shellgateCaptureScreenshot?: () => TerminalScreenshotCapture
 }
 
 function savedTabState(): { activeId: string | null; activeByMachine: unknown } | null {
@@ -72,6 +83,9 @@ export function WorkspacePage() {
   const [networkOpen, setNetworkOpen] = useState(false)
   const [presetOpen, setPresetOpen] = useState(false)
   const [securityOpen, setSecurityOpen] = useState(false)
+  const initGenRef = useRef(0)
+  const machineSelectGenRef = useRef(0)
+  const closingIdsRef = useRef<Set<string>>(new Set())
   const network = useNetworkMonitor(tabs, activeId, networkOpen)
 
   const persistTabState = () => {
@@ -130,7 +144,7 @@ export function WorkspacePage() {
     if (presetId) body.presetId = presetId
     if (title) body.title = title
     if (command) body.command = command
-    if (selectedMachineRef.current) body.machine = selectedMachineRef.current
+    if (targetMachine) body.machine = targetMachine
     const serverTab = await workspaceAPI<TerminalTab>('/api/tabs', postBody(body))
     const tab = toWorkspaceTab({ ...serverTab, machine: serverTab.machine || '' }, resolvedRef.current)
     if (!tab) {
@@ -160,11 +174,12 @@ export function WorkspacePage() {
 
   const selectMachine = async (name: string) => {
     setOpenMenu(null)
+    const gen = ++machineSelectGenRef.current
     try {
-      const unchanged = name === selectedMachineRef.current
       const woke = await ensureMachineReady(name)
       if (woke) reloadMachinePanes(name)
-      if (unchanged) return
+      if (gen !== machineSelectGenRef.current) return
+      if (name === selectedMachineRef.current) return
       rememberActive(activeIdRef.current)
       setSelectedMachine(name)
       try { localStorage.setItem(MACHINE_KEY, name) } catch { /* Current selection still applies. */ }
@@ -186,16 +201,22 @@ export function WorkspacePage() {
       persistTabState()
       requestAnimationFrame(focusActiveTerminal)
     } catch (cause) {
-      toast.error(errorMessage(cause, 'Connection failed'))
+      if (gen === machineSelectGenRef.current) {
+        toast.error(errorMessage(cause, 'Connection failed'))
+      }
     }
   }
 
   const closeTab = async (id: string) => {
+    if (closingIdsRef.current.has(id)) return
+    closingIdsRef.current.add(id)
     try {
       await workspaceAPI(`/api/tabs/${encodeURIComponent(id)}`, { method: 'DELETE' })
     } catch {
       toast.error('Could not close tab. Please try again.')
       return
+    } finally {
+      closingIdsRef.current.delete(id)
     }
     const pane = document.querySelector<HTMLIFrameElement>(`.terminal-pane[data-id="${CSS.escape(id)}"]`)
     if (pane) pane.src = 'about:blank'
@@ -210,6 +231,7 @@ export function WorkspacePage() {
     setActiveId(nextActive)
     rememberActive(nextActive)
     persistTabState()
+    if (nextActive) requestAnimationFrame(focusActiveTerminal)
   }
 
   const loadPresets = async () => {
@@ -218,10 +240,15 @@ export function WorkspacePage() {
   }
 
   const initialize = async () => {
+    const gen = ++initGenRef.current
     setInitializing(true)
     setFatal('')
+    void loadPresets().catch((cause) => {
+      if (gen === initGenRef.current) toast.error(errorMessage(cause, 'Could not load presets'))
+    })
     try {
       const machineData = await workspaceAPI<{ machines?: Machine[] }>('/api/machines')
+      if (gen !== initGenRef.current) return
       const machineList = machineData.machines ?? []
       setMachines(machineList)
       const fallback = machineList.find((machine) => machine.default) ?? machineList[0]
@@ -231,6 +258,7 @@ export function WorkspacePage() {
       setSelectedMachine(machineList.some((machine) => machine.name === savedMachine) ? savedMachine : fallback.name)
 
       const data = await workspaceAPI<{ tabs?: TerminalTab[] }>('/api/tabs')
+      if (gen !== initGenRef.current) return
       const serverTabs = data.tabs ?? []
       const restored = serverTabs
         .map((tab) => toWorkspaceTab({ ...tab, machine: tab.machine || '' }, resolvedRef.current))
@@ -252,21 +280,99 @@ export function WorkspacePage() {
         throw new Error('The saved terminal address is invalid. Close it and open it again.')
       }
     } catch (cause) {
-      setFatal(errorMessage(cause, 'Could not open terminal'))
+      if (gen === initGenRef.current) {
+        setFatal(errorMessage(cause, 'Could not open terminal'))
+      }
     } finally {
-      setInitializing(false)
+      if (gen === initGenRef.current) {
+        setInitializing(false)
+      }
     }
   }
 
   useEffect(() => {
     void initialize()
-    loadPresets().catch((cause) => toast.error(errorMessage(cause, 'Could not load presets')))
+    return () => {
+      initGenRef.current += 1
+    }
   }, [])
 
   const visibleTabs = tabsOnMachine(tabs, machines, selectedMachine)
   useEffect(() => {
     document.querySelector('.terminal-tab[data-active="true"]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
   }, [activeId, selectedMachine, tabs.length])
+
+  const copyTerminalScreenshot = () => {
+    const pane = document.querySelector<HTMLIFrameElement>('.terminal-pane[data-active="true"]')
+    if (!pane) {
+      toast.error('No open terminals')
+      return
+    }
+    let capture: (() => TerminalScreenshotCapture) | undefined
+    try {
+      capture = (pane.contentWindow as ShellGateTerminalWindow | null)?.__shellgateCaptureScreenshot
+    } catch {
+      capture = undefined
+    }
+    if (typeof capture !== 'function') {
+      toast.error('Terminal is still loading. Try again in a moment.')
+      if (isCoarseWorkspace()) requestAnimationFrame(focusActiveTerminal)
+      return
+    }
+    if (typeof ClipboardItem === 'undefined' || !navigator.clipboard?.write) {
+      toast.error('Clipboard image copy is not supported in this browser.')
+      if (isCoarseWorkspace()) requestAnimationFrame(focusActiveTerminal)
+      return
+    }
+    let handle: TerminalScreenshotCapture
+    try {
+      handle = capture()
+    } catch (cause) {
+      toast.error(errorMessage(cause, 'Screenshot failed'))
+      if (isCoarseWorkspace()) requestAnimationFrame(focusActiveTerminal)
+      return
+    }
+    const pngSafePromise = handle.pngPromise.then((blob) => {
+      if (!blob) throw new Error('PNG encoding returned empty blob')
+      return blob
+    })
+    const supportsJpeg = typeof ClipboardItem.supports === 'function'
+      ? ClipboardItem.supports('image/jpeg')
+      : false
+    const primaryParts: Record<string, Promise<Blob>> = { 'image/png': pngSafePromise }
+    if (supportsJpeg) primaryParts['image/jpeg'] = handle.jpegPromise
+
+    const writePromise = navigator.clipboard.write([new ClipboardItem(primaryParts)]).catch(async (primaryErr) => {
+      const [jpegBlob, pngBlob] = await Promise.all([
+        handle.jpegPromise.catch(() => null),
+        handle.pngPromise.catch(() => null),
+      ])
+      if (pngBlob && supportsJpeg) {
+        await navigator.clipboard.write([new ClipboardItem({ 'image/png': pngBlob })])
+        return
+      }
+      if (!pngBlob && jpegBlob && supportsJpeg) {
+        await navigator.clipboard.write([new ClipboardItem({ 'image/jpeg': jpegBlob })])
+        return
+      }
+      throw primaryErr
+    })
+
+    void writePromise.then(async () => {
+      const [jpegBlob, pngBlob] = await Promise.all([
+        handle.jpegPromise.catch(() => null),
+        handle.pngPromise.catch(() => null),
+      ])
+      handle.reportWrite?.({ ok: true, jpegBytes: jpegBlob?.size, pngBytes: pngBlob?.size })
+      toast.success('Screenshot copied')
+    }).catch((cause: unknown) => {
+      console.error('[shell-gate] Screenshot failed', cause)
+      const err = cause instanceof Error ? cause : null
+      handle.reportWrite?.({ ok: false, errorName: err?.name, errorMessage: err?.message })
+      toast.error(errorMessage(cause, 'Screenshot failed'))
+    })
+    if (isCoarseWorkspace()) requestAnimationFrame(focusActiveTerminal)
+  }
 
   const repairTerminals = () => {
     if (!tabsRef.current.length) {
@@ -449,6 +555,7 @@ export function WorkspacePage() {
               <DropdownMenuItem id="menuTheme" onSelect={cycleWorkspaceTheme}><SunMoon />Theme<span className="ml-auto text-xs text-muted-foreground">{THEME_LABEL[preference]}</span></DropdownMenuItem>
               <DropdownMenuItem id="menuNet" onSelect={toggleNetwork}><Activity />Network diagnostics</DropdownMenuItem>
               <DropdownMenuItem id="menuPresets" onSelect={() => setPresetOpen(true)}><ListPlus />Manage presets</DropdownMenuItem>
+              <DropdownMenuItem id="menuScreenshot" onSelect={copyTerminalScreenshot}><Camera />Copy screenshot</DropdownMenuItem>
               <DropdownMenuItem id="menuRepair" onSelect={repairTerminals}><Wrench />Repair display</DropdownMenuItem>
               <DropdownMenuSeparator />
               <DropdownMenuItem id="menuSecurity" onSelect={() => setSecurityOpen(true)}><ShieldCheck />Account security</DropdownMenuItem>
@@ -474,6 +581,7 @@ export function WorkspacePage() {
             aria-hidden={tab.id !== activeId}
             style={{ display: tab.id === activeId ? 'block' : 'none' }}
             onLoad={(event) => {
+              postThemeToFrame(event.currentTarget, resolvedRef.current)
               if (keyboardHeldOpen.current) {
                 event.currentTarget.contentWindow?.postMessage({ __shellgate: 'keyboard', open: true }, window.location.origin)
               }
@@ -510,6 +618,7 @@ export function WorkspacePage() {
       {networkOpen && (
         <NetworkPanel
           snapshot={network.snapshot}
+          snapshotError={network.snapshotError}
           gate={network.gateStats}
           echo={network.activeEcho}
           live={network.live}

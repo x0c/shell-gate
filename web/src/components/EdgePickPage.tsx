@@ -1,7 +1,7 @@
 import { BrandMark, Button, Notice } from '@x0c/ui'
 import { useCallback, useEffect, useState } from 'react'
 import { requestJSON } from '../lib/api'
-import { chooseEdge, EDGE_PREF_KEY } from '../lib/edge'
+import { chooseEdge, EDGE_PREF_KEY, validEdgeOrigin } from '../lib/edge'
 import { replaceLocation } from '../lib/navigation'
 import type { AuthConfig } from '../types'
 
@@ -9,10 +9,11 @@ export function EdgePickPage() {
   const [error, setError] = useState('')
   const [attempt, setAttempt] = useState(0)
 
-  const connect = useCallback(async () => {
+  const connect = useCallback(async (isCancelled: () => boolean) => {
     setError('')
     try {
       const config = await requestJSON<AuthConfig>('/api/config', { credentials: 'same-origin', cache: 'no-store' })
+      if (isCancelled()) return
       const edges = Array.isArray(config.edges) ? config.edges : []
       if (!edges.length) {
         replaceLocation('/')
@@ -21,18 +22,27 @@ export function EdgePickPage() {
       let preferred: string | null = null
       try { preferred = localStorage.getItem(EDGE_PREF_KEY) } catch { preferred = null }
       const host = await chooseEdge(edges, preferred)
-      if (!host) {
+      if (isCancelled()) return
+      const selected = host ? edges.find((edge) => edge.host === host) : undefined
+      const targetOrigin = selected ? validEdgeOrigin(selected) : null
+      if (!host || !targetOrigin) {
         setError('No connection is available. Check your network and retry.')
         return
       }
       try { localStorage.setItem(EDGE_PREF_KEY, host) } catch { /* Keep the current choice for this visit. */ }
-      replaceLocation(`https://${host}/`)
+      replaceLocation(`${targetOrigin}/`)
     } catch {
-      setError('Could not load connection settings. Check your connection and retry.')
+      if (!isCancelled()) {
+        setError('Could not load connection settings. Check your connection and retry.')
+      }
     }
   }, [])
 
-  useEffect(() => { void connect() }, [connect, attempt])
+  useEffect(() => {
+    let cancelled = false
+    void connect(() => cancelled)
+    return () => { cancelled = true }
+  }, [connect, attempt])
 
   return (
     <main className="edge-shell">

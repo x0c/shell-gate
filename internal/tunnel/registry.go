@@ -291,11 +291,36 @@ func (r *Registry) openStream(ctx context.Context, agentName string) (*yamux.Str
 	if entry == nil || entry.session.IsClosed() {
 		return nil, ErrAgentOffline
 	}
-	stream, err := entry.session.OpenStream()
-	if err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrAgentOffline, err)
+	if ctx.Done() == nil {
+		stream, err := entry.session.OpenStream()
+		if err != nil {
+			return nil, fmt.Errorf("%w: %v", ErrAgentOffline, err)
+		}
+		return stream, nil
 	}
-	return stream, nil
+	type openResult struct {
+		stream *yamux.Stream
+		err    error
+	}
+	resCh := make(chan openResult, 1)
+	go func() {
+		st, err := entry.session.OpenStream()
+		resCh <- openResult{stream: st, err: err}
+	}()
+	select {
+	case res := <-resCh:
+		if res.err != nil {
+			return nil, fmt.Errorf("%w: %v", ErrAgentOffline, res.err)
+		}
+		return res.stream, nil
+	case <-ctx.Done():
+		go func() {
+			if res := <-resCh; res.stream != nil {
+				_ = res.stream.Close()
+			}
+		}()
+		return nil, ctx.Err()
+	}
 }
 
 // Close closes all active tunnel sessions during gateway shutdown.

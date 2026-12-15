@@ -23,7 +23,7 @@ func TestTabStoreDeleteIgnoresEmailCase(t *testing.T) {
 	if deleted, err := tabs.Delete("user@example.com", tab.ID); !deleted || err != nil {
 		t.Fatal("期望大小写不同的邮箱仍能删除 Tab")
 	}
-	if _, ok := tabs.Get(tab.ID); ok {
+	if got, err := tabs.Get(tab.ID); err != nil || got != nil {
 		t.Fatal("删除后 Tab 仍存在")
 	}
 }
@@ -34,7 +34,7 @@ func TestTabStoreDeleteRejectsOtherEmail(t *testing.T) {
 	if deleted, err := tabs.Delete("other@example.com", tab.ID); deleted || err != nil {
 		t.Fatal("不应允许他人邮箱删除 Tab")
 	}
-	if _, ok := tabs.Get(tab.ID); !ok {
+	if got, err := tabs.Get(tab.ID); err != nil || got == nil {
 		t.Fatal("误删了不属于请求者的 Tab")
 	}
 }

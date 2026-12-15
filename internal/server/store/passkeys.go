@@ -17,9 +17,6 @@ import (
 
 var ErrEnrollment = errors.New("invitation is invalid, expired, or already used")
 
-// Fixed precision preserves chronological order when compared as SQL text.
-const invitationTimeFormat = "2006-01-02T15:04:05.000000000Z"
-
 // PasskeyUser implements the library's user interface without exposing secrets.
 type PasskeyUser struct {
 	ID          []byte
@@ -59,7 +56,7 @@ func (s *Store) Invite(email string, ttl time.Duration) (string, error) {
 	token := base64.RawURLEncoding.EncodeToString(randBytes())
 	_, err := s.mutate("operator", "passkey.invite", normalizeEmail(email),
 		`INSERT INTO enrollment_invitations (token_hash, email, expires_at) VALUES (?, ?, ?)`,
-		enrollmentHash(token), normalizeEmail(email), time.Now().UTC().Add(ttl).Format(invitationTimeFormat))
+		enrollmentHash(token), normalizeEmail(email), time.Now().UTC().Add(ttl).Format(sqlTimeFormat))
 	return token, err
 }
 
@@ -172,7 +169,7 @@ func (s *Store) UpdatePasskey(email string, cred *webauthn.Credential) error {
 
 func (s *Store) consumeEnrollment(tx *sql.Tx, u *PasskeyUser, token string) error {
 	res, err := tx.Exec(s.q(`DELETE FROM enrollment_invitations WHERE token_hash = ? AND email = ? AND expires_at > ?`),
-		enrollmentHash(token), u.Email, time.Now().UTC().Format(invitationTimeFormat))
+		enrollmentHash(token), u.Email, time.Now().UTC().Format(sqlTimeFormat))
 	if err != nil {
 		return err
 	}

@@ -14,7 +14,7 @@ Current standalone requirements are authoritative in [architecture](ARCHITECTURE
 | 4 | 在家信号 | presence 服务 `GET /v1/presence` 的 `comfort_home` 字段（示例映射到家庭自动化平台的在家开关）；失败 fail-open |
 | 5 | 租约粒度 | Per-tab `caffeinate -is`; connected terminals renew, disconnects retain protection for up to eight hours |
 | 6 | 压缩版 ttyd | `shell-gate-ttyd`（ttyd 1.7.7 + lws 4.3.10 + permessage-deflate）；禁 Homebrew 版上线 |
-| 7 | 监听与防火墙面 | ttyd 只绑隧道地址（如 ZeroTier）；pf 只放行已评审的网关出口到 7681；路由器不转发 22/7681 |
+| 7 | 监听与防火墙面 | ttyd 只绑隧道地址（如 ZeroTier）；pf 放行已评审的网关出口与本机 agent 回连地址（同一 overlay 地址，经 lo0；只放行网关会挡断隧道终端路径）到 7681，其余 DROP；路由器不转发 22/7681 |
 | 8 | 主指南 | `docs/MAC_UPSTREAM_GUIDE.md`（安装/LaunchAgent/pf/接入/排查顺序） |
 | 9 | 非目标 | 通用多上游反代实现、workspace 渲染、双边缘选路、通行密钥流程（见 §8 相关域） |
 | 10 | 状态查询入口 | `GET /api/machines`（`wakeable` 字段）、`POST /api/machines/{name}/ready`（`woke` 字段） |
@@ -139,7 +139,7 @@ Lease hooks use a per-tab native `lockf -k -t 8` lock on the Mac. Acquire, renew
 5. `deploy/mac/terminal-shell`（现用登录脚本；已接替被删除的旧登录脚本） —— ttyd 每连接的登录壳：补齐账号默认 `SHELL`（缺则读 dscl）与 `COLORTERM=truecolor`，无参开登录壳，有参走 `bash -lc` 并兼容旧门禁写死的 `exec bash -lic`。
 6. `deploy/mac/enable-remote-and-pf.sh` —— 管理员一次性动作：校验已评审的 pf 配置并安装锚点（`pmset womp`、拉起 sshd 在新系统上改走系统设置手动开）。
 7. `deploy/mac/harden-upstream-security.sh` —— 管理员显式加固：禁 SSH 密码与 keyboard-interactive、禁 root、跑前必须先验证过密钥登录（`--key-access-verified`）。
-8. `deploy/mac/pf-ttyd-restrict.conf` —— pf 锚点规则模板：只放行网关出口到本机 7681，其余 DROP；SSH 策略刻意不在此模板内。
+8. `deploy/mac/pf-ttyd-restrict.conf` —— pf 锚点规则模板：放行网关出口与本机 agent 回连地址到 7681，其余 DROP（放行规则说明见 `docs/MAC_UPSTREAM_GUIDE.md` 的 Allowlist scope）；SSH 策略刻意不在此模板内。
 9. `deploy/mac/io.shellgate.ttyd.plist` —— LaunchAgent 定义：`KeepAlive` + `RunAtLoad`，且 `ProcessType=Interactive`（2026-09-29 实测结论，否则整棵 ttyd 树被 launchd 降速，见 §6）。
 10. `deploy/mac/check-ttyd-compression.py` —— 构建门禁：在 loopback 起候选 ttyd，要求 101 握手带回 `permessage-deflate`，并做 8 KiB / 1 MiB 压缩粘贴双向字节一致往返。
 11. `deploy/relay/shell-gate-mac-bridge.sh` —— 中继侧受限 SSH 桥（forced-command）：空命令只跑唤醒脚本；`lease acquire|renew|release <32位hex>` 经隧道转发给 Mac 租约脚本，其它一律拒绝，绝不解释成通用 shell。
@@ -173,7 +173,7 @@ The directory is private (0700); release removes the lease state but retains its
 | `deploy/mac/terminal-shell` | Mac 本机 `~/.local/bin/` | 常驻（ttyd 每连接执行） | 补 `SHELL` + `COLORTERM=truecolor`；防睡眠禁止绑在此（见 §6） |
 | `deploy/mac/shell-gate-session-lease` | Mac 本机（经中继桥远程调用） | 建/关 Mac Tab 时由门禁触发 | 唯一防睡执行者；禁给 ttyd 或登录用户装永久 `caffeinate` |
 | `deploy/mac/check-ttyd-compression.py` | 构建机（Mac 本机或验证机） | 换 ttyd/lws 后、"一行行刷"回归时 | 用法 `python3 check-ttyd-compression.py /path/to/ttyd`；含 ≥8 KiB 与 1 MiB 往返 |
-| `deploy/mac/enable-remote-and-pf.sh` | Mac 本机（需 sudo + 已评审配置） | 首次接入、改放行节点（如新增网关实例）后 | 安装 pf 锚点；新系统 `systemsetup -setremotelogin` 报 Full Disk Access 时改走系统设置手动开远程登录 |
+| `deploy/mac/enable-remote-and-pf.sh` | Mac 本机（需 sudo + 已评审配置） | 首次接入、改放行节点（如新增网关实例）后 | 安装 pf 锚点（`--boot-enable` 另装开机启用任务，否则只对当前开机生效；`--check` 只检查不改动；开机与系统更新后复核 `/etc/pf.conf` 引用和 `sudo pfctl -s info`）；新系统 `systemsetup -setremotelogin` 报 Full Disk Access 时改走系统设置手动开远程登录 |
 | `deploy/mac/harden-upstream-security.sh` | Mac 本机（需 sudo） | 安装完成后、验证过密钥登录后 | 禁密码/keyboard-interactive；审计示例见 `docs/troubleshooting/2026-09-05-dual-upstream-security-audit.md` |
 | `deploy/relay/shell-gate-mac-bridge.sh` | 中继主机（`authorized_keys` forced-command） | 常驻（门禁每次唤醒/租约都经此） | 钥匙只许唤醒或单个合法租约；端口转发/PTY 不得放行 |
 | `deploy/edge/wake-mac-via-relay.sh` | 网关（各边缘实例，`SHELL_WAKE_COMMANDS`） | 点 Mac 且离线时 | 启动时校验存在且可执行（`validateWakeCommands()`），缺文件直接启动失败 |
@@ -274,7 +274,8 @@ python3 deploy/mac/check-ttyd-compression.py ~/.local/bin/shell-gate-ttyd
 # Mac 本机：只应监听隧道地址，进程应为 shell-gate-ttyd 且日志含 libwebsockets 4.3.10
 ps aux | grep -E 'shell-gate-ttyd|ttyd' | grep -v grep
 /usr/sbin/lsof -nP -iTCP:7681 -sTCP:LISTEN
-curl -H 'X-Webauth-User: operator@example.com' http://127.0.0.1:7681/ -o /dev/null -w '%{http_code}\n'  # 期望 200
+curl -H 'X-Webauth-User: operator@example.com' http://<ttyd绑定地址>:7681/ -o /dev/null -w '%{http_code}\n'  # 期望 200（ttyd 绑隧道地址时不要用 127.0.0.1）
+# 非网关 overlay 节点：同一请求应超时或拒绝；只用 GET /，不要在生产上游做 WebSocket 升级（会开登录壳）
 # 网关侧（各边缘实例）：/ws 提议压缩必须协商成功
 curl -s -D - -o /dev/null -H 'X-Webauth-User: operator@example.com' \
   -H 'Upgrade: websocket' -H 'Connection: Upgrade' \

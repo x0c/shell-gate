@@ -8,6 +8,7 @@ import (
 	"flag"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -18,6 +19,7 @@ import (
 	"github.com/x0c/shell-gate/internal/server"
 	"github.com/x0c/shell-gate/internal/server/store"
 	"github.com/x0c/shell-gate/internal/tunnel"
+	"github.com/x0c/shell-gate/internal/winpty"
 )
 
 var version = "dev"
@@ -54,10 +56,12 @@ func run(args []string) error {
 		fmt.Println(version)
 		return nil
 	case "help", "--help", "-h":
-		fmt.Println("Usage: shell-gate [serve|agent|version|doctor|invite|totp-reset]\n\nConfiguration: SHELL_PUBLIC_URL, SHELL_ALLOWED_EMAILS, SHELL_TTYD_URL.\nOptional storage: SHELL_DATA_DIR, SHELL_DATABASE_URL.\nReverse tunnel agent: shell-gate agent --name <agent> --gateways <url,...> --token-file <path> --ttyd <host:port>\nInvite: shell-gate invite --email user@example.com [--ttl 1h] [--json]\nLost authenticator: shell-gate totp-reset --email user@example.com [--dry-run] [--json]")
+		fmt.Println("Usage: shell-gate [serve|agent|pty|version|doctor|invite|totp-reset]\n\nConfiguration: SHELL_PUBLIC_URL, SHELL_ALLOWED_EMAILS, SHELL_TTYD_URL.\nOptional storage: SHELL_DATA_DIR, SHELL_DATABASE_URL.\nReverse tunnel agent: shell-gate agent --name <agent> --gateways <url,...> --token-file <path> --ttyd <host:port|builtin>\nBuilt-in Windows ConPTY server: shell-gate pty --listen 127.0.0.1:7681 --shell auto\nInvite: shell-gate invite --email user@example.com [--ttl 1h] [--json]\nLost authenticator: shell-gate totp-reset --email user@example.com [--dry-run] [--json]")
 		return nil
 	case "agent":
 		return runAgent(args)
+	case "pty":
+		return runPTY(args)
 	case "serve", "doctor", "invite", "totp-reset":
 	default:
 		return fmt.Errorf("unknown command %q; run shell-gate help", command)
@@ -188,12 +192,89 @@ func run(args []string) error {
 	}
 }
 
+func envOrDefault(key, def string) string {
+	if v := strings.TrimSpace(os.Getenv(key)); v != "" {
+		return v
+	}
+	return def
+}
+
+func ptyListenAddress(raw string) (string, error) {
+	host, port, err := net.SplitHostPort(strings.TrimSpace(raw))
+	if err != nil {
+		return "", fmt.Errorf("invalid PTY listen address: %w", err)
+	}
+	if strings.EqualFold(host, "localhost") {
+		host = "127.0.0.1"
+	}
+	if !net.ParseIP(host).IsLoopback() {
+		return "", errors.New("PTY listen address must be loopback; use agent --ttyd builtin for remote access")
+	}
+	return net.JoinHostPort(host, port), nil
+}
+
+func runPTY(args []string) error {
+	flags := flag.NewFlagSet("pty", flag.ContinueOnError)
+	listen := flags.String("listen", envOrDefault("SHELL_PTY_LISTEN", "127.0.0.1:7681"), "loopback listen address (host:port)")
+	shell := flags.String("shell", envOrDefault("SHELL_PTY_SHELL", "auto"), "shell executable (auto, pwsh, powershell, cmd, or path)")
+	cwd := flags.String("cwd", os.Getenv("SHELL_PTY_CWD"), "initial working directory (defaults to user home)")
+	if err := flags.Parse(args); err != nil {
+		return err
+	}
+	if flags.NArg() != 0 {
+		return fmt.Errorf("unexpected pty arguments")
+	}
+	addr, err := ptyListenAddress(*listen)
+	if err != nil {
+		return err
+	}
+	ptyHandler, err := winpty.NewServer(winpty.Config{Shell: *shell, WorkDir: *cwd})
+	if err != nil {
+		return err
+	}
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		return fmt.Errorf("listen %s: %w", addr, err)
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	httpSrv := ptyHTTPServer(ctx, ptyHandler)
+	errCh := make(chan error, 1)
+	go func() {
+		log.Printf("ShellGate PTY %s listening on %s (shell=%s)", version, ln.Addr().String(), *shell)
+		errCh <- httpSrv.Serve(ln)
+	}()
+	select {
+	case err := <-errCh:
+		if errors.Is(err, http.ErrServerClosed) {
+			return nil
+		}
+		return err
+	case <-ctx.Done():
+		shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = httpSrv.Shutdown(shutCtx)
+		ptyHandler.Wait()
+		return nil
+	}
+}
+
+func ptyHTTPServer(ctx context.Context, handler http.Handler) *http.Server {
+	return &http.Server{
+		Handler:           handler,
+		ReadHeaderTimeout: 10 * time.Second,
+		BaseContext:       func(net.Listener) context.Context { return ctx },
+	}
+}
+
 func runAgent(args []string) error {
 	flags := flag.NewFlagSet("agent", flag.ContinueOnError)
 	name := flags.String("name", os.Getenv("SHELL_AGENT_NAME"), "agent name")
 	gatewaysRaw := flags.String("gateways", os.Getenv("SHELL_AGENT_GATEWAYS"), "comma-separated gateway base URLs")
 	tokenFile := flags.String("token-file", os.Getenv("SHELL_AGENT_TOKEN_FILE"), "path to file containing agent bearer token")
-	ttydAddr := flags.String("ttyd", os.Getenv("SHELL_AGENT_TTYD"), "local ttyd address (host:port or http://host:port)")
+	ttydAddr := flags.String("ttyd", os.Getenv("SHELL_AGENT_TTYD"), "local ttyd address (host:port, http://host:port, or builtin)")
+	ptyShell := flags.String("shell", envOrDefault("SHELL_AGENT_SHELL", "auto"), "shell for --ttyd builtin (auto, pwsh, powershell, cmd, or path)")
+	ptyCwd := flags.String("pty-cwd", os.Getenv("SHELL_AGENT_PTY_CWD"), "working directory for --ttyd builtin")
 	presenceAddr := flags.String("presence", os.Getenv("SHELL_AGENT_PRESENCE"), "optional local presence address (host:port or http://host:port)")
 	wakeRaw := flags.String("wake-hooks", os.Getenv("SHELL_AGENT_WAKE_HOOKS"), "optional comma-separated machine=/abs/wake-script")
 	leaseRaw := flags.String("lease-hooks", os.Getenv("SHELL_AGENT_LEASE_HOOKS"), "optional comma-separated machine=/abs/lease-script")
@@ -227,21 +308,46 @@ func runAgent(args []string) error {
 	if err != nil {
 		return fmt.Errorf("lease-hooks: %w", err)
 	}
-	agent, err := tunnel.NewAgent(tunnel.AgentConfig{
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	cfg := tunnel.AgentConfig{
 		Name:          *name,
 		Gateways:      gateways,
 		Token:         token,
-		TTYDAddr:      *ttydAddr,
+		TTYDAddr:      strings.TrimSpace(*ttydAddr),
 		PresenceAddr:  *presenceAddr,
 		WakeHooks:     wakeHooks,
 		LeaseHooks:    leaseHooks,
 		AllowEnvProxy: *allowEnvProxy,
-	})
+	}
+	if strings.EqualFold(cfg.TTYDAddr, "builtin") {
+		ptyHandler, err := winpty.NewServer(winpty.Config{Shell: *ptyShell, WorkDir: *ptyCwd, AllowCrossOriginWS: true})
+		if err != nil {
+			return fmt.Errorf("builtin pty: %w", err)
+		}
+		ln := winpty.NewTunnelListener(ctx)
+		defer func() { _ = ln.Close() }()
+		cfg.TTYDAddr = ""
+		cfg.DialTTYD = ln.DialContext
+		builtinSrv := ptyHTTPServer(ctx, ptyHandler)
+		defer func() {
+			if err := builtinSrv.Close(); err != nil && !errors.Is(err, net.ErrClosed) {
+				log.Printf("builtin pty close failed: %v", err)
+			}
+			ptyHandler.Wait()
+		}()
+		go func() {
+			log.Printf("ShellGate builtin PTY enabled over the agent tunnel (shell=%s)", *ptyShell)
+			if err := builtinSrv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) && !errors.Is(err, net.ErrClosed) {
+				log.Printf("builtin pty server stopped: %v", err)
+			}
+		}()
+	}
+	agent, err := tunnel.NewAgent(cfg)
 	if err != nil {
 		return err
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
 	if err := agent.Run(ctx); err != nil && !errors.Is(err, context.Canceled) {
 		return err
 	}

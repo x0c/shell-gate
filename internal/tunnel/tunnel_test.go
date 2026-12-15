@@ -12,19 +12,14 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/coder/websocket"
-	"github.com/x0c/shell-gate/internal/testsupport/testhook"
 )
-
-func TestMain(m *testing.M) {
-	testhook.ExitIfRequested()
-	os.Exit(m.Run())
-}
 
 const testAgentToken = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 
@@ -104,9 +99,20 @@ func TestAgentMultiplexedHTTPWebSocketAndControlHooks(t *testing.T) {
 	}))
 	defer presenceSrv.Close()
 
-	// The current test executable is a real native hook on every platform.
-	hookLog := filepath.Join(t.TempDir(), "hooks.log")
-	hookPath := testhook.Configure(t, hookLog)
+	// Executable wake and lease test hooks
+	tmpDir := t.TempDir()
+	hookLog := filepath.Join(tmpDir, "hooks.log")
+	wakeScript := filepath.Join(tmpDir, "wake.sh")
+	leaseScript := filepath.Join(tmpDir, "lease.sh")
+	if runtime.GOOS == "windows" {
+		wakeScript = filepath.Join(tmpDir, "wake.cmd")
+		leaseScript = filepath.Join(tmpDir, "lease.cmd")
+		writeScript(t, wakeScript, fmt.Sprintf("@echo off\r\necho wake>>%q\r\n", hookLog))
+		writeScript(t, leaseScript, fmt.Sprintf("@echo off\r\necho lease:%%1:%%2>>%q\r\n", hookLog))
+	} else {
+		writeScript(t, wakeScript, fmt.Sprintf("#!/bin/sh\necho wake >> %q\n", hookLog))
+		writeScript(t, leaseScript, fmt.Sprintf("#!/bin/sh\necho \"lease:$1:$2\" >> %q\n", hookLog))
+	}
 
 	reg := NewRegistry(map[string]string{"mac": testAgentToken})
 	defer reg.Close()
@@ -119,8 +125,8 @@ func TestAgentMultiplexedHTTPWebSocketAndControlHooks(t *testing.T) {
 		Token:        testAgentToken,
 		TTYDAddr:     backend.URL,
 		PresenceAddr: presenceSrv.URL,
-		WakeHooks:    map[string]string{"mac": hookPath},
-		LeaseHooks:   map[string]string{"mac": hookPath},
+		WakeHooks:    map[string]string{"mac": wakeScript},
+		LeaseHooks:   map[string]string{"mac": leaseScript},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -233,8 +239,9 @@ func TestAgentMultiplexedHTTPWebSocketAndControlHooks(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := "wake\nlease:acquire:" + tabID + "\nlease:release:" + tabID + "\n"
-	if string(rawLog) != want {
-		t.Fatalf("hook log=%q want=%q", string(rawLog), want)
+	gotLog := strings.ReplaceAll(string(rawLog), "\r\n", "\n")
+	if gotLog != want {
+		t.Fatalf("hook log=%q want=%q", gotLog, want)
 	}
 
 	// 5. Session replacement & reconnect: closing registry drops agent, then agent reconnects
@@ -280,6 +287,13 @@ func TestAgentReconnectsAfterSessionReset(t *testing.T) {
 		_ = conn.Close()
 		return true
 	})
+}
+
+func writeScript(t *testing.T, path, body string) {
+	t.Helper()
+	if err := os.WriteFile(path, []byte(body), 0o700); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func waitFor(t *testing.T, timeout time.Duration, fn func() bool) {

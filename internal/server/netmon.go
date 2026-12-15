@@ -11,7 +11,9 @@ import (
 	"net/http/httptrace"
 	"net/url"
 	"runtime"
+	"runtime/metrics"
 	"sort"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -172,10 +174,13 @@ type throughputRing struct {
 func (r *throughputRing) push(at time.Time, up, down int64) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.points = append(r.points, throughputPoint{at: at, up: up, down: down})
-	if len(r.points) > throughputWindowSec+1 {
-		r.points = r.points[len(r.points)-(throughputWindowSec+1):]
+	const maxPoints = throughputWindowSec + 1
+	if len(r.points) < maxPoints {
+		r.points = append(r.points, throughputPoint{at: at, up: up, down: down})
+		return
 	}
+	copy(r.points, r.points[1:])
+	r.points[len(r.points)-1] = throughputPoint{at: at, up: up, down: down}
 }
 
 // rate 返回窗口内的平均速率（字节/秒）。样本不足时用现有最早的点兜底。
@@ -256,9 +261,10 @@ type netMonitor struct {
 	interval      time.Duration
 	start         time.Time
 	baseDial      func(context.Context, string, string) (net.Conn, error)
-	// probeUser 是探测请求带的身份头取值。上游 ttyd 用 -H X-Webauth-User 做鉴权，
-	// 不带就只回 407——那样量到的是「被拒绝」的耗时，走不到真实处理路径。带上白名单里的
-	// 邮箱，探测才和真实开终端走同一条上游代码路径（探首页不会 fork shell，只有 /ws 才会）。
+	// probeUser is the identity header value sent on upstream health probes.
+	// ttyd authenticates with -H X-Webauth-User; probing GET /token exercises the
+	// same auth check without forking a shell (only /ws forks a shell) and avoids
+	// downloading the ~191 KB gzipped index.html bundle.
 	probeUser string
 
 	// 代理转发字节：up = 门禁 → 终端主机（用户输入方向），down = 终端主机 → 门禁（终端输出方向）
@@ -453,7 +459,9 @@ func (m *netMonitor) loop(ctx context.Context) {
 			// 探测走独立 goroutine：上游不可达时单次探测会挂满超时，不能拖住每秒的吞吐采样。
 			if probing.CompareAndSwap(false, true) {
 				lastProbe = now
+				m.wg.Add(1)
 				go func() {
+					defer m.wg.Done()
 					defer probing.Store(false)
 					m.probeOnce(ctx)
 				}()
@@ -462,8 +470,22 @@ func (m *netMonitor) loop(ctx context.Context) {
 	}
 }
 
-// probeOnce 主动探一次上游 ttyd：用 httptrace 拆出 TCP 建连与首字节两段耗时。
-// 前者是纯网络往返，后者含上游应用处理——两者分开才知道慢在网络还是慢在对端。
+// probeTargetURL builds the lightweight upstream probe URL (<target>/token).
+// Both ttyd and winpty enforce X-Webauth-User on GET /token and return a ~13-byte
+// JSON payload. Do not probe "/" with GET (ttyd returns ~191 KB gzipped HTML) or
+// HEAD (ttyd 1.7.7 still writes the full ~730 KB body on HEAD; tsl0922/ttyd#1447).
+func probeTargetURL(target *url.URL) string {
+	if target == nil {
+		return ""
+	}
+	u := *target
+	u.Path = strings.TrimRight(u.Path, "/") + "/token"
+	u.RawPath = ""
+	return u.String()
+}
+
+// probeOnce probes upstream availability via GET /token and uses httptrace to
+// split TCP connect latency from HTTP TTFB.
 func (m *netMonitor) probeOnce(ctx context.Context) {
 	if m.target == nil {
 		return
@@ -477,7 +499,7 @@ func (m *netMonitor) probeOnce(ctx context.Context) {
 		ConnectDone:          func(string, string, error) { connectDone = time.Now() },
 		GotFirstResponseByte: func() { firstByte = time.Now() },
 	}
-	req, err := http.NewRequestWithContext(httptrace.WithClientTrace(reqCtx, trace), http.MethodGet, m.target.String(), nil)
+	req, err := http.NewRequestWithContext(httptrace.WithClientTrace(reqCtx, trace), http.MethodGet, probeTargetURL(m.target), nil)
 	if err != nil {
 		m.recordProbe(0, err)
 		return
@@ -491,7 +513,7 @@ func (m *netMonitor) probeOnce(ctx context.Context) {
 		m.recordProbe(0, err)
 		return
 	}
-	// 上游首页很小，读完丢掉即可；不读干净会让连接无法正常收尾。
+	// Drain and close the tiny /token JSON body so the connection terminates cleanly.
 	_, _ = readAndDiscard(resp)
 
 	if !connectStart.IsZero() && !connectDone.IsZero() && !connectDone.Before(connectStart) {
@@ -499,6 +521,10 @@ func (m *netMonitor) probeOnce(ctx context.Context) {
 	}
 	if !firstByte.IsZero() {
 		m.probeTTFB.addDuration(firstByte.Sub(started))
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		m.recordProbe(resp.StatusCode, fmt.Errorf("upstream HTTP %d", resp.StatusCode))
+		return
 	}
 	m.recordProbe(resp.StatusCode, nil)
 }
@@ -634,6 +660,10 @@ func (m *netMonitor) upstreamSnapshot() netmonUpstream {
 	}
 
 	m.mu.Lock()
+	lastAgeMs := int64(-1)
+	if !m.probeLastAt.IsZero() {
+		lastAgeMs = time.Since(m.probeLastAt).Milliseconds()
+	}
 	probe := netmonProbe{
 		IntervalSec: int(m.interval / time.Second),
 		OKCount:     m.probeOK,
@@ -641,6 +671,7 @@ func (m *netMonitor) upstreamSnapshot() netmonUpstream {
 		FailStreak:  m.probeStreak,
 		LastStatus:  m.probeStatus,
 		LastError:   m.probeLastErr,
+		LastAgeMs:   lastAgeMs,
 	}
 	m.mu.Unlock()
 	probe.TCP = m.probeTCP.stats()
@@ -697,14 +728,28 @@ func (m *netMonitor) failStreak() int {
 	return m.probeStreak
 }
 
+// healthSummary returns a consistent single-lock snapshot of upstream health.
+func (m *netMonitor) healthSummary() (healthy bool, streak int, lastErr string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.healthyLocked(), m.probeStreak, m.probeLastErr
+}
+
+func currentHeapBytes() float64 {
+	sample := [1]metrics.Sample{{Name: "/memory/classes/heap/objects:bytes"}}
+	metrics.Read(sample[:])
+	if sample[0].Value.Kind() == metrics.KindUint64 {
+		return float64(sample[0].Value.Uint64())
+	}
+	return 0
+}
+
 func (m *netMonitor) snapshot(activeTabs int) netmonSnapshot { return m.snapshotFor(activeTabs, "") }
 
 func (m *netMonitor) snapshotFor(activeTabs int, owner string) netmonSnapshot {
-	var mem runtime.MemStats
-	runtime.ReadMemStats(&mem)
+	heapBytes := currentHeapBytes()
 
 	m.mu.Lock()
-	probeLastAt := m.probeLastAt
 	now := time.Now()
 	clients := make([]netmonClientView, 0, len(m.clients))
 	for id, c := range m.clients {
@@ -723,17 +768,12 @@ func (m *netMonitor) snapshotFor(activeTabs int, owner string) netmonSnapshot {
 	sort.Slice(clients, func(i, j int) bool { return clients[i].AgeMs < clients[j].AgeMs })
 
 	up := m.upstreamSnapshot()
-	if !probeLastAt.IsZero() {
-		up.Probe.LastAgeMs = time.Since(probeLastAt).Milliseconds()
-	} else {
-		up.Probe.LastAgeMs = -1
-	}
 
 	return netmonSnapshot{
 		Gate: netmonGate{
 			UptimeSec:  int64(time.Since(m.start).Seconds()),
 			Goroutines: runtime.NumGoroutine(),
-			HeapMB:     round1(float64(mem.HeapAlloc) / (1024 * 1024)),
+			HeapMB:     round1(heapBytes / (1024 * 1024)),
 			ActiveTabs: activeTabs,
 		},
 		Upstream: up,

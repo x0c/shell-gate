@@ -11,6 +11,7 @@ COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
 COPY --from=web-build /src/internal/server/web/ /src/internal/server/web/
+COPY --from=web-build /src/internal/winpty/web/ /src/internal/winpty/web/
 ARG VERSION=dev
 RUN CGO_ENABLED=0 go build -buildvcs=false -trimpath -ldflags="-s -w -X main.version=${VERSION}" -o /shell-gate ./cmd/shell-gate
 

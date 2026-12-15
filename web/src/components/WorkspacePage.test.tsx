@@ -116,4 +116,50 @@ describe('WorkspacePage', () => {
       window.matchMedia = matchMedia
     }
   })
+
+  it('copies the active terminal screenshot from the More menu', async () => {
+    installFetch()
+    const write = vi.fn(async () => undefined)
+    const reportWrite = vi.fn()
+    class MockClipboardItem {
+      data: Record<string, Blob | PromiseLike<Blob>>
+      constructor(data: Record<string, Blob | PromiseLike<Blob>>) {
+        this.data = data
+      }
+    }
+    vi.stubGlobal('ClipboardItem', MockClipboardItem)
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { write },
+    })
+
+    const { container } = render(<WorkspacePage />)
+    await waitFor(() => expect(container.querySelector('iframe.terminal-pane')).not.toBeNull())
+    const frame = container.querySelector<HTMLIFrameElement>('iframe.terminal-pane')!
+    const jpegBlob = new Blob(['jpeg'], { type: 'image/jpeg' })
+    const pngBlob = new Blob(['png'], { type: 'image/png' })
+    Object.defineProperty(frame, 'contentWindow', {
+      configurable: true,
+      value: {
+        postMessage: vi.fn(),
+        focus: vi.fn(),
+        __shellgateCaptureScreenshot: () => ({
+          jpegPromise: Promise.resolve(jpegBlob),
+          pngPromise: Promise.resolve(pngBlob),
+          reportWrite,
+        }),
+      },
+    })
+
+    await userEvent.click(screen.getByRole('button', { name: 'More' }))
+    await userEvent.click(await screen.findByRole('menuitem', { name: /Copy screenshot/ }))
+
+    await waitFor(() => expect(write).toHaveBeenCalledTimes(1))
+    expect(await screen.findByText('Screenshot copied')).toBeInTheDocument()
+    await waitFor(() => expect(reportWrite).toHaveBeenCalledWith({
+      ok: true,
+      jpegBytes: jpegBlob.size,
+      pngBytes: pngBlob.size,
+    }))
+  })
 })

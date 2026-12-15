@@ -10,7 +10,7 @@
 |---|---|---|
 | Mac SSH 默认允许密码 + keyboard-interactive | 高 | **已关闭**（密钥登录；复验仅剩 `publickey`） |
 | Mac:22 对隧道全员可达（其它隧道节点实测 TCP 通） | 高 | **已限制**（pf 仅放行中继主机 + 家庭网段；其它节点复验超时） |
-| Mac:7681 / 上游:7681 非网关可达 | — | 已拦（上游 iptables / Mac pf 实测） |
+| Mac:7681 / 上游:7681 非网关可达 | — | 已拦（上游 iptables / Mac pf 实测）；**2026-11-30 复检发现 Mac pf 规则被系统更新清空，见下节** |
 | 公网 DNAT 到 Mac 22/7681 | — | 路由器无对应转发 |
 | 门禁伪造身份头 / 命令注入 | — | 反代先删客户端头与 `arg` 再注入 |
 | 网关管理端口 18765 | — | 仅本机 + 容器网段，其余 DROP |
@@ -57,4 +57,32 @@ sudo bash deploy/mac/harden-upstream-security.sh
 - 不关家庭局域网对 Mac:22（本机运维需要）；若外出只靠隧道，依赖「禁密码 + 仅中继钥匙」。
 - 上游 `ttyd-shellgate.service` 曾显示 inactive 而进程仍在（keepalive）——可用性项，非本轮机密性主线。
 
-<!-- 该文档整理/压缩于 2026-09-05 -->
+## 2026-11-30 复检：macOS 更新重置 pf.conf，ttyd 边界静默失效
+
+复检结果与 2026-09-05 的结论相反，原因是系统更新而非配置漂移：
+
+- `/etc/pf.conf` 与 `/etc/pf.anchors/com.apple` 的 mtime 都是 2026-11-14 10:22（macOS 更新重写），而 `/etc/pf.anchors/shellgate.ttyd` 仍是 09-09 的旧文件。
+- 新 `pf.conf` 只保留 `com.apple` anchor，**没有** `anchor "shellgate.ttyd"` 行，自定义规则整体未加载；pf 即使处于启用状态也没有这些规则。
+- 实测：从不在放行列表内的三个隧道节点访问 Mac `:7681`，不带身份头返回 407，伪造 `X-Webauth-User` 返回 200——即任一隧道成员都能拿到 Mac 账户的可写 shell。
+- 同时确认 Mac 的应用程序防火墙仍是关闭状态（它本来就不承担该边界）。更正：本机 sshd 由 launchd 按需监听 22（nc 探测 127.0.0.1、局域网、overlay 地址均开放；非 root 的 `lsof` 看不到 launchd 持有的 socket，所以原先「未监听 22」的判断不成立）。
+
+恢复前提：审阅后的配置必须同时放行网关出口和本机 agent 回连地址（同一 overlay 地址，经 lo0；只放行网关会挡断隧道终端路径）。该豁免要按接口限定 `on lo0`，只写源地址匹配会把伪造源包的成员也放进来。模板 `deploy/mac/pf-ttyd-restrict.conf` 已补该行，规则说明见 `docs/MAC_UPSTREAM_GUIDE.md` 的 Allowlist scope。
+
+失效特征：本机 `curl http://<mac-overlay-ip>:7681/` 超时（000）而不是 407；网关侧隧道 dial 失败且错误不是 `ErrAgentOffline`，`makeTunnelDialer` 不会回退直连，网页开 Mac Tab 会 502。
+
+恢复（脚本幂等，会补 anchor 行、`pfctl -f` 并 `pfctl -e`；`pfctl -e` 只对当前开机生效）：
+
+```bash
+sudo bash deploy/mac/enable-remote-and-pf.sh YOUR_REVIEWED_PF_CONFIG
+```
+
+验收：
+
+- 非网关节点：`curl -s -o /dev/null -w '%{http_code}' http://<mac-overlay-ip>:7681/` 应超时/拒绝连接（不再返回 407/200）。
+- 网关节点：`curl` 到 `<mac-overlay-ip>:7681` 仍应 200；隧道在线时，网页开 Mac Tab 仍应 101（这一步同时验证本机 agent 回连放行）。
+- 本机：`sudo pfctl -a shellgate.ttyd -s rules` 应能看到放行/拒绝规则。
+
+长期措施：macOS 大版本/安全更新会重写 `/etc/pf.conf`，每次更新后先跑
+`grep -q 'anchor "shellgate.ttyd"' /etc/pf.conf || sudo bash deploy/mac/enable-remote-and-pf.sh YOUR_REVIEWED_PF_CONFIG`，再从非网关节点复验一次；不要只信「文件还在」。
+
+<!-- 该文档整理/压缩于 2026-09-05；2026-11-30 增补系统更新导致的 pf 失效记录 -->

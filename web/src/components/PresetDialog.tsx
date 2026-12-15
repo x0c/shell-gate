@@ -21,7 +21,7 @@ import {
   toast,
 } from '@x0c/ui'
 import { Terminal, X } from 'lucide-react'
-import { useEffect, useState, type FormEvent } from 'react'
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 import { errorMessage, postBody, workspaceAPI } from '../lib/api'
 import { focusActiveTerminal, isCoarseWorkspace } from '../lib/viewport'
 import type { Machine, Preset } from '../types'
@@ -49,11 +49,14 @@ export function PresetDialog({
   const [error, setError] = useState('')
   const [pending, setPending] = useState(false)
   const [loaded, setLoaded] = useState(false)
+  const deletingIdsRef = useRef<Set<string>>(new Set())
+  const presetsLengthRef = useRef(presets.length)
+  presetsLengthRef.current = presets.length
 
-  const refresh = async () => {
+  const refresh = useCallback(async () => {
     const data = await workspaceAPI<{ presets?: Preset[] }>('/api/presets')
     onPresetsChange(data.presets ?? [])
-  }
+  }, [onPresetsChange])
 
   useEffect(() => {
     if (!open) return
@@ -64,18 +67,24 @@ export function PresetDialog({
       .then(() => { if (!cancelled) setLoaded(true) })
       .catch((cause) => { if (!cancelled) setError(errorMessage(cause, 'Could not load presets')) })
     return () => { cancelled = true }
-  }, [open])
+  }, [open, refresh])
 
   const create = async (event: FormEvent) => {
     event.preventDefault()
+    const trimmedName = name.trim()
+    const trimmedCommand = command.trim()
+    if (!trimmedName || !trimmedCommand) {
+      setError('Name and command are required.')
+      return
+    }
     setPending(true)
     setError('')
     try {
       await workspaceAPI('/api/presets', postBody({
-        name: name.trim(),
-        command: command.trim(),
+        name: trimmedName,
+        command: trimmedCommand,
         machine: machines.length > 1 && machine !== FOLLOW_MACHINE ? machine : '',
-        sortOrder: presets.length,
+        sortOrder: presetsLengthRef.current,
       }))
       setName('')
       setCommand('')
@@ -93,7 +102,7 @@ export function PresetDialog({
         name: preset.name,
         command: preset.command,
         machine: preset.machine,
-        sortOrder: preset.sortOrder ?? presets.length,
+        sortOrder: preset.sortOrder ?? presetsLengthRef.current,
       }))
       await refresh()
     } catch (cause) {
@@ -102,6 +111,8 @@ export function PresetDialog({
   }
 
   const remove = async (preset: Preset) => {
+    if (deletingIdsRef.current.has(preset.id)) return
+    deletingIdsRef.current.add(preset.id)
     setError('')
     try {
       await workspaceAPI(`/api/presets/${encodeURIComponent(preset.id)}`, { method: 'DELETE' })
@@ -112,6 +123,8 @@ export function PresetDialog({
       })
     } catch (cause) {
       setError(errorMessage(cause, 'Could not delete preset'))
+    } finally {
+      deletingIdsRef.current.delete(preset.id)
     }
   }
 

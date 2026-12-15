@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -42,6 +41,17 @@ func loadSessionKey(dir string) ([]byte, error) {
 	return key, nil
 }
 
+func hostFromURL(raw string) string {
+	_, rest, ok := strings.Cut(raw, "://")
+	if !ok {
+		return ""
+	}
+	if i := strings.IndexAny(rest, "/?#"); i >= 0 {
+		rest = rest[:i]
+	}
+	return rest
+}
+
 func (s *Server) requestOrigin(r *http.Request) string {
 	if s.cfg.PublicURL != "" && !s.cfg.EdgeRoutingEnabled() {
 		return s.cfg.PublicURL
@@ -50,7 +60,7 @@ func (s *Server) requestOrigin(r *http.Request) string {
 	if !s.cfg.CookieSecure {
 		scheme = "http"
 	}
-	return scheme + "://" + r.Host
+	return scheme + "://" + strings.ToLower(r.Host)
 }
 
 func (s *Server) protectRequests(next http.Handler) http.Handler {
@@ -65,8 +75,8 @@ func (s *Server) protectRequests(next http.Handler) http.Handler {
 					return
 				}
 			} else {
-				u, _ := url.Parse(s.cfg.PublicURL)
-				if u == nil || !strings.EqualFold(r.Host, u.Host) {
+				expected := hostFromURL(s.cfg.PublicURL)
+				if expected == "" || !strings.EqualFold(r.Host, expected) {
 					http.Error(w, "Unrecognized site address", http.StatusMisdirectedRequest)
 					return
 				}

@@ -36,13 +36,16 @@ func (s *Store) audit(tx *sql.Tx, actor, action, target string) error {
 		return fmt.Errorf("audit identity is incomplete")
 	}
 	_, err := tx.Exec(s.q(`INSERT INTO audit_log (actor, action, target_id, occurred_at) VALUES (?, ?, ?, ?)`),
-		actor, action, target, time.Now().UTC().Format(time.RFC3339Nano))
+		actor, action, target, time.Now().UTC().Format(sqlTimeFormat))
 	return err
 }
 
 func (s *Store) migrateAudit() error {
-	_, err := s.db.Exec(`CREATE TABLE IF NOT EXISTS audit_log (
+	if _, err := s.db.Exec(`CREATE TABLE IF NOT EXISTS audit_log (
   actor TEXT NOT NULL, action TEXT NOT NULL, target_id TEXT NOT NULL, occurred_at TEXT NOT NULL
-)`)
+)`); err != nil {
+		return err
+	}
+	_, err := s.db.Exec(`CREATE INDEX IF NOT EXISTS idx_audit_log_occurred ON audit_log(occurred_at)`)
 	return err
 }

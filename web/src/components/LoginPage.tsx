@@ -57,6 +57,7 @@ export function LoginPage() {
   const [totpCode, setTOTPCode] = useState('')
   const emailInput = useRef<HTMLInputElement>(null)
   const invitationInput = useRef<HTMLInputElement>(null)
+  const busyRef = useRef(false)
   const passkeySupported = window.isSecureContext && Boolean(window.PublicKeyCredential)
 
   const finishSignIn = (result: SignInResult) => {
@@ -76,14 +77,16 @@ export function LoginPage() {
       const query = new URLSearchParams(window.location.search)
       const callbackError = query.get('error')
       if (callbackError) replaceHistory(window.location.pathname)
-      const value = await requestJSON<AuthConfig>('/api/config', {
-        credentials: 'same-origin',
-        signal: AbortSignal.timeout(10000),
-      })
-      const pending = await requestJSON<{ required?: boolean }>('/api/totp/pending', {
-        credentials: 'same-origin',
-        signal: AbortSignal.timeout(10000),
-      })
+      const [value, pending] = await Promise.all([
+        requestJSON<AuthConfig>('/api/config', {
+          credentials: 'same-origin',
+          signal: AbortSignal.timeout(10000),
+        }),
+        requestJSON<{ required?: boolean }>('/api/totp/pending', {
+          credentials: 'same-origin',
+          signal: AbortSignal.timeout(10000),
+        }),
+      ])
       setConfig(value)
       if (pending.required) {
         setMFARequired(true)
@@ -112,6 +115,8 @@ export function LoginPage() {
   }, [load])
 
   const runAuth = async (action: () => Promise<void>) => {
+    if (busyRef.current) return
+    busyRef.current = true
     setBusy(true)
     setError('')
     try {
@@ -123,6 +128,7 @@ export function LoginPage() {
         setError(errorMessage(cause, 'Sign-in failed.'))
       }
     } finally {
+      busyRef.current = false
       setBusy(false)
     }
   }
@@ -153,6 +159,7 @@ export function LoginPage() {
   }
 
   const localPasskey = () => runAuth(async () => {
+    if (!navigator.credentials?.get) throw new Error('Passkeys are not available in this browser.')
     const options = await requestJSON<Parameters<typeof prepareRequestOptions>[0]>('/api/passkeys/login/begin', postBody({}))
     const credential = await navigator.credentials.get(prepareRequestOptions(options)) as PublicKeyCredential | null
     if (!credential) throw new Error('No passkey was selected.')
@@ -162,6 +169,7 @@ export function LoginPage() {
   const registerPasskey = () => {
     if (!emailInput.current?.reportValidity() || !invitationInput.current?.reportValidity()) return
     void runAuth(async () => {
+      if (!navigator.credentials?.create) throw new Error('Passkeys are not available in this browser.')
       const options = await requestJSON<Parameters<typeof prepareCreationOptions>[0]>('/api/passkeys/register/begin', postBody({ email, token: invitation }))
       const credential = await navigator.credentials.create({ publicKey: prepareCreationOptions(options) }) as PublicKeyCredential | null
       if (!credential) throw new Error('The passkey was not created.')
@@ -172,9 +180,11 @@ export function LoginPage() {
   }
 
   const supabasePasskey = () => runAuth(async () => {
-    if (!config) return
+    if (!config?.supabaseUrl || !config?.anonKey) {
+      throw new Error('External sign-in is not configured. Contact your administrator.')
+    }
     const { createClient } = await loadExternalAuth()
-    const supabase = createClient(config.supabaseUrl || '', config.anonKey || '', {
+    const supabase = createClient(config.supabaseUrl, config.anonKey, {
       auth: { experimental: { passkey: true }, persistSession: false, autoRefreshToken: false },
     })
     const { data, error: providerError } = await supabase.auth.signInWithPasskey()
@@ -318,7 +328,10 @@ export function LoginPage() {
                 className="login-disclosure"
                 id="enroll"
                 open={setupOpen}
-                onToggle={(event) => setSetupOpen(event.currentTarget.open)}
+                onToggle={(event) => {
+                  setSetupOpen(event.currentTarget.open)
+                  setError('')
+                }}
               >
                 <summary>{setupOpen ? 'Back to sign in' : 'Set up or recover an account'}</summary>
                 <form className="login-form mt-4" id="register" onSubmit={passwordRegister}>
@@ -343,7 +356,6 @@ export function LoginPage() {
           </>
         )}
         {!ssoOnly && !local && !supabase && <Notice tone="error">Sign-in is not configured. Contact your administrator.</Notice>}
-        <noscript>Enable JavaScript to sign in to ShellGate.</noscript>
       </section>
     </LoginFrame>
   )

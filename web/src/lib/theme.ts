@@ -72,19 +72,23 @@ export function toWorkspaceTab(tab: TerminalTab, resolved: ResolvedTheme): Works
   return src ? { ...tab, machine: tab.machine || '', src } : null
 }
 
-export function broadcastTheme(resolved: ResolvedTheme) {
+export function postThemeToFrame(pane: HTMLIFrameElement, resolved: ResolvedTheme) {
   const message = {
     __shellgate: 'theme',
     mode: resolved,
     theme: terminalThemeFor(resolved),
     bg: terminalLetterboxFor(resolved),
   }
+  try {
+    pane.contentWindow?.postMessage(message, window.location.origin)
+  } catch {
+    // One unavailable frame must not block the other terminal tabs.
+  }
+}
+
+export function broadcastTheme(resolved: ResolvedTheme) {
   for (const pane of document.querySelectorAll<HTMLIFrameElement>('.terminal-pane')) {
-    try {
-      pane.contentWindow?.postMessage(message, window.location.origin)
-    } catch {
-      // One unavailable frame must not block the other terminal tabs.
-    }
+    postThemeToFrame(pane, resolved)
   }
 }
 

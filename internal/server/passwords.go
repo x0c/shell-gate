@@ -44,7 +44,17 @@ func (g *passwordGuard) allow(peer string) bool {
 	bucket, ok := g.requests[host]
 	if !ok {
 		if len(g.requests) >= 1024 {
-			return false
+			// Evict the oldest bucket instead of locking out new legitimate peers.
+			var oldestKey string
+			var oldestExp time.Time
+			for k, v := range g.requests {
+				if oldestKey == "" || v.expires.Before(oldestExp) {
+					oldestKey, oldestExp = k, v.expires
+				}
+			}
+			if oldestKey != "" {
+				delete(g.requests, oldestKey)
+			}
 		}
 		bucket.expires = now.Add(time.Minute)
 	}

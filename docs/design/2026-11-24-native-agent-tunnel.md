@@ -29,7 +29,7 @@ In dual-edge deployments where upstream machines sit behind residential NATs, re
 - **Authentication**: Gateway authenticates `GET /api/agent/tunnel?name=<agent>` via `Authorization: Bearer <token>` compared in constant time (`subtle.ConstantTimeCompare` over SHA-256 digests) against `SHELL_AGENT_TOKENS`. Tokens must be ≥32 bytes without whitespace or control characters. Cookies are never accepted for agent tunnels; tokens are never passed in URL query strings.
 - **CSRF middleware boundary**: `/api/agent/tunnel` is exempted from browser `Origin`/`Sec-Fetch-Site` checks in `protectRequests` because it does not use cookies, while still enforcing `Host` validation.
 - **No arbitrary SSRF**: `"dial"` only accepts fixed service identifiers (`"ttyd"` or `"presence"`), mapped on the agent solely to locally configured loopback/private addresses (`--ttyd` / `--presence`).
-- **No shell execution**: `"wake"` and `"lease"` look up fixed absolute executable paths in `--wake-hooks` / `--lease-hooks` and execute them via `exec.CommandContext` with strict argument validation (`wake`: 0 args; `lease`: `acquire|renew|release` + 32-char lowercase hex `tabId`). On Unix the file must have an executable permission bit; on Windows it must be a native `.exe`. Neither platform accepts directories, and Windows batch files are not invoked through a shell. The v0.4.1 tag's Windows CI exposed that the agent incorrectly required Unix execute bits and that tunnel fixtures used Unix-only shell scripts; exercise both transport and real native hook execution on every supported OS. Sources: [Go file-mode portability](https://github.com/golang/go/issues/37457), [Go process execution](https://pkg.go.dev/os/exec).
+- **No shell execution**: `"wake"` and `"lease"` look up fixed absolute executable paths in `--wake-hooks` / `--lease-hooks` and execute them via `exec.CommandContext` with strict argument validation (`wake`: 0 args; `lease`: `acquire|renew|release` + 32-char lowercase hex `tabId`).
 - **No environment proxies**: Both gateway upstreams and `shell-gate agent` disable `ProxyFromEnvironment` (`Proxy: nil`) unless explicitly overridden.
 - **Secret file permissions**: Agents read tokens via `--token-file` / `SHELL_AGENT_TOKEN_FILE` (mode `0600`, or `SHELL_AGENT_TOKEN` env fallback for containers).
 
@@ -51,7 +51,8 @@ Flags / environment variables (`SHELL_AGENT_*`):
 - `--name` / `SHELL_AGENT_NAME`: Agent identity (matches gateway `SHELL_AGENT_TOKENS` key).
 - `--gateways` / `SHELL_AGENT_GATEWAYS`: Comma-separated gateway base URLs (`https://...` or `wss://...`).
 - `--token-file` / `SHELL_AGENT_TOKEN_FILE` (or `SHELL_AGENT_TOKEN`): Bearer token.
-- `--ttyd` / `SHELL_AGENT_TTYD`: Local `ttyd` `host:port` (or `http://host:port`).
+- `--ttyd` / `SHELL_AGENT_TTYD`: Local `ttyd` `host:port` (or `http://host:port`), or `builtin` to serve the embedded Windows ConPTY backend in-process over `net.Pipe()` (`internal/winpty.TunnelListener`, opening no local TCP listener; see [WINDOWS_UPSTREAM_GUIDE](../WINDOWS_UPSTREAM_GUIDE.md)).
+- `--shell` / `SHELL_AGENT_SHELL`, `--pty-cwd` / `SHELL_AGENT_PTY_CWD`: Optional shell (`auto`, `pwsh`, `powershell`, `cmd`, or path) and working directory when `--ttyd builtin` is used.
 - `--presence` / `SHELL_AGENT_PRESENCE`: Optional local presence `host:port` (or `http://host:port`).
 - `--wake-hooks` / `SHELL_AGENT_WAKE_HOOKS`: Optional `machine=/abs/executable` map.
 - `--lease-hooks` / `SHELL_AGENT_LEASE_HOOKS`: Optional `machine=/abs/executable` map.
@@ -60,3 +61,10 @@ Flags / environment variables (`SHELL_AGENT_*`):
 
 - `GET /api/machines` includes `"transport": "tunnel" | "direct"` per upstream machine.
 - Acceptance requires unit/race tests, `go vet`, `golangci-lint`, `govulncheck`, `scripts/check-public.py`, and real `ttyd` compressed WebSocket (`101` + `permessage-deflate`) I/O round-trip over the agent tunnel on every configured edge.
+
+## Operational notes (2026-11-30)
+
+- **The direct fallback is in use.** Gateway requests to the upstream ttyd over the overlay appear essentially only while the agent tunnel to that gateway is down. Method: match the peer addresses in `ttyd.err.log` (`HTTP <path> - <ip>` and `WS <path> - <ip>`) against the `agent tunnel connected|disconnected gateway=…` transitions in `agent.err.log`. From 2026-11-25 to 2026-11-30 there were 94 down windows across the two gateways (longest 27 minutes), so the direct path stays required; the owner requires the gateway path to keep working.
+- **Access control must admit three callers**: each gateway's overlay address (fallback), and the upstream's own overlay address that the local agent dials through `--ttyd` (loopback-scoped exemption on `lo0`). A loopback-only ttyd bind removes the fallback and is not an acceptable fix. Allowlist rules and verification steps: [MAC_UPSTREAM_GUIDE](../MAC_UPSTREAM_GUIDE.md), section "Allowlist scope".
+- **Reconnect failures are dominated by DNS.** During the 27-minute outage on 2026-11-25, most reconnect attempts failed on lookups of the gateway names (184 failed lookups in the 09:00 hour). Each reconnect resolves the name again, so an unresolved name extends the outage. Options: a stable direct resolver for the gateway domains in the proxy-side configuration (owner decision, because it is a proxy reload), and an agent-side fallback to the last resolved address (code change, not implemented).
+- **Open items (not implemented):** the root cause of frequent keepalive-timeout drops is not investigated; `ttyd.err.log` grew to about 25 MB in 12 days from libwebsockets lifecycle lines and has no rotation.

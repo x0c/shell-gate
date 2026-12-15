@@ -5,6 +5,7 @@ import (
 	"crypto/cipher"
 	"crypto/sha256"
 	"embed"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,6 +14,7 @@ import (
 	"mime"
 	"net"
 	"net/http"
+	"net/http/httputil"
 	"net/url"
 	"path"
 	"strings"
@@ -41,6 +43,9 @@ var frontendAssets embed.FS
 
 //go:embed web/enhance.js
 var enhanceJS []byte
+
+//go:embed web/favicon.png
+var faviconPNG []byte
 
 // enhanceScriptTag 注入进 ttyd 终端页面的增强脚本标签：中文全角标点修复、
 // 截图/图片粘贴、剪贴板桥接、手机端键盘避让与快捷键栏、卡顿诊断采样。
@@ -76,6 +81,7 @@ type Server struct {
 	store           *store.Store
 	tabs            *tabStore
 	tunnels         *tunnel.Registry
+	presence        *harborPresenceClient
 	httpSrv         *http.Server
 	upstreams       []*upstream // 顺序即配置顺序（展示顺序），第一台是默认机器
 	upstreamByName  map[string]*upstream
@@ -84,6 +90,7 @@ type Server struct {
 	// 刷一条；恢复后再进全红会重新记。见 noteUpstreamHealthChanged。
 	healthMu        sync.Mutex
 	allDownNotified bool
+	debugLogMu      sync.Mutex
 	mu              sync.RWMutex
 	wg              sync.WaitGroup
 }
@@ -134,7 +141,9 @@ func (s *Server) initUpstreams() {
 		if s.cfg.WakeHomePresence.Agent != "" && s.tunnels != nil {
 			presenceDial = makeTunnelDialer(s.tunnels, s.cfg.WakeHomePresence.Agent, tunnel.ServicePresence, true, presenceCheckTimeout)
 		}
-		presence = newHarborPresenceClientWithDial(s.cfg.WakeHomePresence.URL, s.cfg.WakeHomePresence.Token, presenceDial)
+		pc := newHarborPresenceClientWithDial(s.cfg.WakeHomePresence.URL, s.cfg.WakeHomePresence.Token, presenceDial)
+		s.presence = pc
+		presence = pc
 	}
 	for _, mc := range s.cfg.Machines {
 		agentName := ""
@@ -382,6 +391,22 @@ func New(cfg Config) (*Server, error) {
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", s.handleHealthz)
+	serveFavicon := func(ct string, data []byte) http.HandlerFunc {
+		sum := sha256.Sum256(data)
+		etag := `"` + hex.EncodeToString(sum[:8]) + `"`
+		return func(w http.ResponseWriter, r *http.Request) {
+			if r.Header.Get("If-None-Match") == etag {
+				w.WriteHeader(http.StatusNotModified)
+				return
+			}
+			w.Header().Set("Content-Type", ct)
+			w.Header().Set("ETag", etag)
+			w.Header().Set("Cache-Control", "public, max-age=3600")
+			_, _ = w.Write(data)
+		}
+	}
+	mux.HandleFunc("GET /favicon.svg", serveFavicon("image/svg+xml; charset=utf-8", []byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="-20 -20 168 168" fill="none"><rect x="-20" y="-20" width="168" height="168" fill="#FFFFFF"/><path fill="#16A34A" d="M 98.36 28.64 A 50 50 0 1 0 47.47 111.53 L 73.34 85.66 A 24 24 0 1 1 79.97 47.03 Z"/><polygon fill="#1E293B" points="115,56 115,114 57,114"/></svg>`)))
+	mux.HandleFunc("GET /favicon.png", serveFavicon("image/png", faviconPNG))
 	mux.HandleFunc("GET /login", s.handleLogin)
 	mux.HandleFunc("GET /api/config", s.handleConfig)
 	mux.HandleFunc("GET /api/edge-probe", s.handleEdgeProbe)
@@ -476,11 +501,13 @@ func (s *Server) Shutdown() error {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	for _, u := range s.upstreams {
-		if u.leaser != nil {
-			u.leaser.shutdown()
-		}
 		u.netmon.stopLoop()
 		u.netmon.closeConnections()
+		if rp, ok := u.proxy.(*httputil.ReverseProxy); ok {
+			if tr, ok := rp.Transport.(*http.Transport); ok {
+				tr.CloseIdleConnections()
+			}
+		}
 	}
 	if s.tunnels != nil {
 		s.tunnels.Close()
@@ -488,7 +515,15 @@ func (s *Server) Shutdown() error {
 	if s.oidc != nil {
 		s.oidc.http.CloseIdleConnections()
 	}
+	if s.presence != nil {
+		s.presence.client.CloseIdleConnections()
+	}
 	err := s.httpSrv.Shutdown(ctx)
+	for _, u := range s.upstreams {
+		if u.leaser != nil {
+			u.leaser.shutdown()
+		}
+	}
 	s.wg.Wait()
 	return errors.Join(err, s.store.Close())
 }
@@ -496,7 +531,6 @@ func (s *Server) Shutdown() error {
 func (s *Server) stripClientAuthHeader(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		r.Header.Del(authHeaderName)
-		r.Header.Del("X-WEBAUTH-USER")
 		next.ServeHTTP(w, r)
 	})
 }
@@ -626,13 +660,14 @@ func (s *Server) handleMachines(w http.ResponseWriter, r *http.Request) {
 		if u.agentName != "" && s.tunnels != nil && s.tunnels.HasAgent(u.agentName) {
 			transport = "tunnel"
 		}
+		healthy, streak, lastErr := u.netmon.healthSummary()
 		out = append(out, machineView{
 			Name:       u.name,
 			Target:     targetDisplay(u.target),
 			Default:    u.name == defaultName,
-			Healthy:    u.netmon.healthy(),
-			FailStreak: u.netmon.failStreak(),
-			LastError:  u.netmon.lastError(),
+			Healthy:    healthy,
+			FailStreak: streak,
+			LastError:  lastErr,
 			Wakeable:   u.waker != nil,
 			Transport:  transport,
 		})

@@ -57,16 +57,16 @@ func (t *tabStore) Create(email, machine, title, command string) (*TabSession, e
 	return s, nil
 }
 
-func (t *tabStore) Get(id string) (*TabSession, bool) {
+func (t *tabStore) Get(id string) (*TabSession, error) {
 	row, err := t.db.GetTab(id)
 	if err != nil {
 		log.Printf("读取 Tab 失败 id=%s: %v", id, err)
-		return nil, false
+		return nil, err
 	}
 	if row == nil {
-		return nil, false
+		return nil, nil
 	}
-	return tabFromRow(*row), true
+	return tabFromRow(*row), nil
 }
 
 // All 返回当前全部 Tab 快照（启动时补申请 Mac 租约用）。

@@ -14,22 +14,37 @@ interface ServerPasskeyOptions {
 }
 
 export function decodeBase64URL(value: string): Uint8Array {
-  return Uint8Array.from(atob(value.replace(/-/g, '+').replace(/_/g, '/')), (char) => char.charCodeAt(0))
+  const base64 = value.replace(/-/g, '+').replace(/_/g, '/')
+  const padded = base64 + '='.repeat((4 - (base64.length % 4)) % 4)
+  return Uint8Array.from(atob(padded), (char) => char.charCodeAt(0))
 }
 
 export function encodeBase64URL(value: ArrayBuffer): string {
-  return btoa(String.fromCharCode(...new Uint8Array(value)))
+  const bytes = new Uint8Array(value)
+  const chunkSize = 0x8000
+  let binary = ''
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize))
+  }
+  return btoa(binary)
     .replace(/\+/g, '-')
     .replace(/\//g, '_')
     .replace(/=+$/, '')
 }
 
 function prepare(options: ServerPasskeyOptions): ServerPasskeyOptions {
-  const publicKey = options.publicKey
-  publicKey.challenge = decodeBase64URL(publicKey.challenge) as unknown as string
-  if (publicKey.user) publicKey.user.id = decodeBase64URL(publicKey.user.id) as unknown as string
+  const publicKey: ServerPasskeyOptions['publicKey'] = {
+    ...options.publicKey,
+    challenge: decodeBase64URL(options.publicKey.challenge) as unknown as string,
+  }
+  if (options.publicKey.user) {
+    publicKey.user = {
+      ...options.publicKey.user,
+      id: decodeBase64URL(options.publicKey.user.id) as unknown as string,
+    }
+  }
   for (const key of ['allowCredentials', 'excludeCredentials'] as const) {
-    const descriptors = publicKey[key]
+    const descriptors = options.publicKey[key]
     if (descriptors) {
       publicKey[key] = descriptors.map((descriptor) => ({
         ...descriptor,
@@ -37,7 +52,7 @@ function prepare(options: ServerPasskeyOptions): ServerPasskeyOptions {
       }))
     }
   }
-  return options
+  return { ...options, publicKey }
 }
 
 export function prepareRequestOptions(options: ServerPasskeyOptions): CredentialRequestOptions {

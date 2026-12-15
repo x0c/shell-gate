@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -21,7 +22,6 @@ import (
 
 	"github.com/coder/websocket"
 	"github.com/hashicorp/yamux"
-	"github.com/x0c/shell-gate/internal/hook"
 )
 
 const (
@@ -41,6 +41,7 @@ type AgentConfig struct {
 	Gateways      []string
 	Token         string
 	TTYDAddr      string
+	DialTTYD      func(context.Context) (net.Conn, error) // in-process alternative to TTYDAddr
 	PresenceAddr  string
 	WakeHooks     map[string]string
 	LeaseHooks    map[string]string
@@ -87,6 +88,9 @@ func NewAgent(cfg AgentConfig) (*Agent, error) {
 		wsURLs = append(wsURLs, wsURL)
 	}
 	if cfg.TTYDAddr != "" {
+		if cfg.DialTTYD != nil {
+			return nil, errors.New("configure either a ttyd address or an in-process terminal")
+		}
 		addr, err := NormalizeLocalAddr(cfg.TTYDAddr)
 		if err != nil {
 			return nil, fmt.Errorf("ttyd target: %w", err)
@@ -164,6 +168,17 @@ func NormalizeLocalAddr(raw string) (string, error) {
 	return net.JoinHostPort(host, portStr), nil
 }
 
+func isExecutableHook(path string, info os.FileInfo) bool {
+	if info.IsDir() {
+		return false
+	}
+	if runtime.GOOS == "windows" {
+		ext := strings.ToLower(filepath.Ext(path))
+		return ext == ".exe" || ext == ".cmd" || ext == ".bat"
+	}
+	return info.Mode()&0o111 != 0
+}
+
 func validateHookMap(kind string, hooks map[string]string) error {
 	for machine, path := range hooks {
 		if !ValidName(machine) {
@@ -176,7 +191,7 @@ func validateHookMap(kind string, hooks map[string]string) error {
 		if err != nil {
 			return fmt.Errorf("%s hook for %q unavailable: %w", kind, machine, err)
 		}
-		if !hook.Executable(path, info) {
+		if !isExecutableHook(path, info) {
 			return fmt.Errorf("%s hook for %q is not executable", kind, machine)
 		}
 	}
@@ -275,6 +290,7 @@ func (a *Agent) serveGatewayOnce(ctx context.Context, idx int, wsURL string) err
 			TLSHandshakeTimeout: 10 * time.Second,
 		},
 	}
+	defer httpClient.CloseIdleConnections()
 	wsConn, resp, err := websocket.Dial(dialCtx, wsURL, &websocket.DialOptions{
 		HTTPClient:      httpClient,
 		HTTPHeader:      http.Header{"Authorization": {"Bearer " + a.cfg.Token}},
@@ -314,13 +330,43 @@ func (a *Agent) serveGatewayOnce(ctx context.Context, idx int, wsURL string) err
 	}()
 
 	log.Printf("agent tunnel connected name=%s gateway=%s", a.cfg.Name, redactGatewayURL(wsURL))
+	var streamWG sync.WaitGroup
+	defer func() {
+		connCancel()
+		_ = session.Close()
+		streamWG.Wait()
+	}()
 	for {
 		stream, err := session.AcceptStream()
 		if err != nil {
 			return err
 		}
-		go a.handleStream(connCtx, stream)
+		streamWG.Add(1)
+		go func(st *yamux.Stream) {
+			defer streamWG.Done()
+			a.handleStream(connCtx, st)
+		}(stream)
 	}
+}
+
+func writeStreamResponse(stream *yamux.Stream, resp StreamResponse) error {
+	_ = stream.SetWriteDeadline(time.Now().Add(streamHeaderTimeout))
+	err := writeStreamLine(stream, resp)
+	_ = stream.SetWriteDeadline(time.Time{})
+	return err
+}
+
+func sanitizedHookEnv() []string {
+	base := os.Environ()
+	out := make([]string, 0, len(base))
+	for _, kv := range base {
+		upper := strings.ToUpper(kv)
+		if strings.HasPrefix(upper, "SHELL_AGENT_") {
+			continue
+		}
+		out = append(out, kv)
+	}
+	return out
 }
 
 func (a *Agent) handleStream(ctx context.Context, stream *yamux.Stream) {
@@ -336,7 +382,7 @@ func (a *Agent) handleStream(ctx context.Context, stream *yamux.Stream) {
 	}
 	var req StreamRequest
 	if err := readStreamLine(stream, &req); err != nil {
-		_ = writeStreamLine(stream, StreamResponse{OK: false, Error: err.Error()})
+		_ = writeStreamResponse(stream, StreamResponse{OK: false, Error: err.Error()})
 		return
 	}
 	_ = stream.SetDeadline(time.Time{})
@@ -349,36 +395,50 @@ func (a *Agent) handleStream(ctx context.Context, stream *yamux.Stream) {
 	case typeLease:
 		a.handleLeaseStream(ctx, stream, req)
 	default:
-		_ = writeStreamLine(stream, StreamResponse{OK: false, Error: "unsupported stream type"})
+		_ = writeStreamResponse(stream, StreamResponse{OK: false, Error: "unsupported stream type"})
 	}
 }
 
 func (a *Agent) handleDialStream(ctx context.Context, stream *yamux.Stream, service string) bool {
 	var targetAddr string
+	var dial func(context.Context) (net.Conn, error)
 	switch service {
 	case ServiceTTYD:
 		targetAddr = a.cfg.TTYDAddr
+		dial = a.cfg.DialTTYD
 	case ServicePresence:
 		targetAddr = a.cfg.PresenceAddr
 	default:
-		_ = writeStreamLine(stream, StreamResponse{OK: false, Error: "unknown service"})
+		_ = writeStreamResponse(stream, StreamResponse{OK: false, Error: "unknown service"})
 		return false
 	}
-	if targetAddr == "" {
-		_ = writeStreamLine(stream, StreamResponse{OK: false, Error: fmt.Sprintf("service %q not configured", service)})
-		return false
+	if dial == nil {
+		if targetAddr == "" {
+			_ = writeStreamResponse(stream, StreamResponse{OK: false, Error: fmt.Sprintf("service %q not configured", service)})
+			return false
+		}
+		dialer := net.Dialer{Timeout: localDialTimeout, KeepAlive: 30 * time.Second}
+		dial = func(ctx context.Context) (net.Conn, error) {
+			return dialer.DialContext(ctx, "tcp", targetAddr)
+		}
 	}
 	dialCtx, cancel := context.WithTimeout(ctx, localDialTimeout)
-	localConn, err := (&net.Dialer{Timeout: localDialTimeout, KeepAlive: 30 * time.Second}).DialContext(dialCtx, "tcp", targetAddr)
+	localConn, err := dial(dialCtx)
 	cancel()
 	if err != nil {
-		_ = writeStreamLine(stream, StreamResponse{OK: false, Error: err.Error()})
+		_ = writeStreamResponse(stream, StreamResponse{OK: false, Error: err.Error()})
 		return false
 	}
-	if err := writeStreamLine(stream, StreamResponse{OK: true}); err != nil {
+	if err := writeStreamResponse(stream, StreamResponse{OK: true}); err != nil {
 		_ = localConn.Close()
 		return false
 	}
+
+	stop := context.AfterFunc(ctx, func() {
+		_ = localConn.Close()
+		_ = stream.Close()
+	})
+	defer stop()
 
 	var wg sync.WaitGroup
 	wg.Add(1)
@@ -400,40 +460,44 @@ func (a *Agent) handleDialStream(ctx context.Context, stream *yamux.Stream, serv
 
 func (a *Agent) handleWakeStream(ctx context.Context, stream *yamux.Stream, machine string) {
 	if !ValidName(machine) {
-		_ = writeStreamLine(stream, StreamResponse{OK: false, Error: "invalid machine"})
+		_ = writeStreamResponse(stream, StreamResponse{OK: false, Error: "invalid machine"})
 		return
 	}
 	hook, ok := a.cfg.WakeHooks[machine]
 	if !ok {
-		_ = writeStreamLine(stream, StreamResponse{OK: false, Error: fmt.Sprintf("no wake hook for %q", machine)})
+		_ = writeStreamResponse(stream, StreamResponse{OK: false, Error: fmt.Sprintf("no wake hook for %q", machine)})
 		return
 	}
 	runCtx, cancel := context.WithTimeout(ctx, wakeHookTimeout)
 	defer cancel()
-	if err := exec.CommandContext(runCtx, hook).Run(); err != nil {
-		_ = writeStreamLine(stream, StreamResponse{OK: false, Error: err.Error()})
+	cmd := exec.CommandContext(runCtx, hook)
+	cmd.Env = sanitizedHookEnv()
+	if err := cmd.Run(); err != nil {
+		_ = writeStreamResponse(stream, StreamResponse{OK: false, Error: err.Error()})
 		return
 	}
-	_ = writeStreamLine(stream, StreamResponse{OK: true})
+	_ = writeStreamResponse(stream, StreamResponse{OK: true})
 }
 
 func (a *Agent) handleLeaseStream(ctx context.Context, stream *yamux.Stream, req StreamRequest) {
 	if !ValidName(req.Machine) || !ValidLeaseAction(req.Action) || !ValidTabID(req.TabID) {
-		_ = writeStreamLine(stream, StreamResponse{OK: false, Error: "invalid lease request"})
+		_ = writeStreamResponse(stream, StreamResponse{OK: false, Error: "invalid lease request"})
 		return
 	}
 	hook, ok := a.cfg.LeaseHooks[req.Machine]
 	if !ok {
-		_ = writeStreamLine(stream, StreamResponse{OK: false, Error: fmt.Sprintf("no lease hook for %q", req.Machine)})
+		_ = writeStreamResponse(stream, StreamResponse{OK: false, Error: fmt.Sprintf("no lease hook for %q", req.Machine)})
 		return
 	}
 	runCtx, cancel := context.WithTimeout(ctx, leaseHookTimeout)
 	defer cancel()
-	if err := exec.CommandContext(runCtx, hook, req.Action, req.TabID).Run(); err != nil {
-		_ = writeStreamLine(stream, StreamResponse{OK: false, Error: err.Error()})
+	cmd := exec.CommandContext(runCtx, hook, req.Action, req.TabID)
+	cmd.Env = sanitizedHookEnv()
+	if err := cmd.Run(); err != nil {
+		_ = writeStreamResponse(stream, StreamResponse{OK: false, Error: err.Error()})
 		return
 	}
-	_ = writeStreamLine(stream, StreamResponse{OK: true})
+	_ = writeStreamResponse(stream, StreamResponse{OK: true})
 }
 
 func sleepWithJitter(ctx context.Context, base time.Duration) bool {

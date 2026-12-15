@@ -3,18 +3,19 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/coder/websocket"
 	authkit "github.com/x0c/shell-gate/internal/auth"
-	"github.com/x0c/shell-gate/internal/testsupport/testhook"
 	"github.com/x0c/shell-gate/internal/tunnel"
 )
 
@@ -101,10 +102,28 @@ func TestServerEndToEndAgentTunnel(t *testing.T) {
 	}))
 	defer presenceSrv.Close()
 
-	// Use a real native executable for both wake and lease on every OS.
+	// Local executable wake & lease hooks on agent
 	tmpDir := t.TempDir()
 	hookLog := filepath.Join(tmpDir, "hooks.log")
-	hookPath := testhook.Configure(t, hookLog)
+	wakeScript := filepath.Join(tmpDir, "wake.sh")
+	leaseScript := filepath.Join(tmpDir, "lease.sh")
+	if runtime.GOOS == "windows" {
+		wakeScript = filepath.Join(tmpDir, "wake.cmd")
+		leaseScript = filepath.Join(tmpDir, "lease.cmd")
+		if err := os.WriteFile(wakeScript, []byte(fmt.Sprintf("@echo off\r\necho wake>>%q\r\n", hookLog)), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(leaseScript, []byte(fmt.Sprintf("@echo off\r\necho lease:%%1:%%2>>%q\r\n", hookLog)), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	} else {
+		if err := os.WriteFile(wakeScript, []byte(fmt.Sprintf("#!/bin/sh\necho wake >> %q\n", hookLog)), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(leaseScript, []byte(fmt.Sprintf("#!/bin/sh\necho \"lease:$1:$2\" >> %q\n", hookLog)), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
 
 	t.Setenv("SHELL_PUBLIC_URL", "")
 	t.Setenv("SHELL_LISTEN", "127.0.0.1:0")
@@ -144,8 +163,8 @@ func TestServerEndToEndAgentTunnel(t *testing.T) {
 		Token:        testTunnelSecret,
 		TTYDAddr:     backend.URL,
 		PresenceAddr: presenceSrv.URL,
-		WakeHooks:    map[string]string{"mac": hookPath},
-		LeaseHooks:   map[string]string{"mac": hookPath},
+		WakeHooks:    map[string]string{"mac": wakeScript},
+		LeaseHooks:   map[string]string{"mac": leaseScript},
 	})
 	if err != nil {
 		t.Fatal(err)

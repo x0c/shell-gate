@@ -1,24 +1,22 @@
 # Changelog
 
-## v0.4.2
+## v0.5.0
 
 ### English
 
-- Fix wake and session-lease hooks for tunnel agents on Windows.
+- Add native Windows ConPTY terminal support (`shell-gate pty` and `shell-gate agent --ttyd builtin`), Scheduled Task installer, origin enforcement in standalone mode, sorted Unicode environment blocks, zero-copy output framing and graceful session teardown.
+- Probe lightweight `GET /token` for upstream health checks instead of downloading full terminal HTML, treat non-2xx responses as probe failures, fix `probe.lastAgeMs` reporting, use lock-free `runtime/metrics` heap reads and atomic health summaries.
+- Harden backend security, concurrency and storage: bound concurrent Argon2id allocations, prevent global passkey/password map exhaustion DoS, guard `GET /logout` against cross-site CSRF, eliminate OIDC discovery lock contention during network I/O, fix PostgreSQL advisory lock leaks on pooled connections, scope TOTP challenge cleanup per account and split storage infrastructure cleanly.
+- Prevent tunnel agent goroutine/socket leaks on disconnect, strip `SHELL_AGENT_*` secrets from hook environments, enforce write deadlines on control responses and respect context cancellation in stream open.
+- Upgrade workspace UI to `@x0c/ui` v0.5.2, consolidate top-right actions (including terminal screenshot copy) into a single menu, fix mobile soft-keyboard viewport unlock, eliminate background network-panel re-render storms and harden async tab/machine/passkey/edge lifecycles.
 
 ### 简体中文
 
-- 修复 Windows 隧道代理的唤醒和会话保活钩子。
-
-## v0.4.1
-
-### English
-
-- Combine the workspace actions in a single menu while keeping terminal tabs usable.
-
-### 简体中文
-
-- 将工作台操作集中到一个菜单，同时保留终端标签的正常使用。
+- 新增原生 Windows ConPTY 终端支持（`shell-gate pty` 与 `shell-gate agent --ttyd builtin`）、计划任务安装脚本、独立模式 Origin 校验、按规范排序的 Unicode 环境变量块、零拷贝输出帧缓冲与优雅会话关闭。
+- 上游健康探测改用轻量 `GET /token` 替代拉取完整终端 HTML，非 2xx 响应正确记为失败，修复 `probe.lastAgeMs` 上报，采用无锁 `runtime/metrics` 采集堆内存并提供单锁一致的健康快照。
+- 加固服务端安全、并发与存储层：限制并发 Argon2id 内存分配，防止通行密钥/密码限流表被匿名请求填满锁死，拦截跨站 `GET /logout` CSRF，消除 OIDC Discovery 网络请求期间的持锁阻塞，修复 PostgreSQL advisory lock 在连接池中的泄漏，将 TOTP 挑战过期清理收敛至单账号并拆分存储模块。
+- 修复反向隧道断连时的本地连接与 goroutine 泄漏，剥离唤醒/租约钩子继承的 `SHELL_AGENT_*` 环境变量，为控制响应补齐写超时并让 `openStream` 响应上下文取消。
+- 工作台前端升级至 `@x0c/ui` v0.5.2，右上角操作（含终端截图复制）统一收进菜单，修复移动端软键盘收起后视口锁死、网络面板关闭时的后台重渲染风暴，以及标签/机器/通行密钥/边缘选路的异步竞态与生命周期问题。
 
 ## v0.4.0
 

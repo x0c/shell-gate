@@ -60,7 +60,7 @@ irm https://raw.githubusercontent.com/x0c/shell-gate/main/scripts/install.ps1 | 
 $env:SHELL_ALLOWED_EMAILS='you@example.com'; $env:SHELL_TTYD_URL='http://127.0.0.1:7681'; shell-gate serve
 ```
 
-In another terminal, use the same environment settings and run `shell-gate invite --email you@example.com`, then open the same localhost login page. If the `shell-gate` command isn't found, add the directory reported by the installer to `PATH`. [Release downloads](https://github.com/x0c/shell-gate/releases/latest) provide checksums and amd64/arm64 binaries for macOS, Linux, and Windows. The Windows gateway connects to a Unix or container terminal backend.
+In another terminal, use the same environment settings and run `shell-gate invite --email you@example.com`, then open the same localhost login page. If the `shell-gate` command isn't found, add the directory reported by the installer to `PATH`. [Release downloads](https://github.com/x0c/shell-gate/releases/latest) provide checksums and amd64/arm64 binaries for macOS, Linux, and Windows. Windows hosts can also act as native ConPTY terminal upstreams via `shell-gate pty` or `shell-gate agent --ttyd builtin` (see [Windows upstream guide](docs/WINDOWS_UPSTREAM_GUIDE.md)).
 
 ### Add more servers
 
@@ -86,4 +86,4 @@ See [contributing](CONTRIBUTING.md) for local checks and release packaging. Buil
 | [subswap](https://github.com/x0c/subswap) | Check coding-agent quotas and switch accounts without signing out. |
 | [agentsync](https://github.com/x0c/agentsync) | Sync skills and configuration across coding agents. |
 | [agent-doc-skills](https://github.com/x0c/agent-doc-skills) | Build and maintain a navigable project knowledge base. |
-| [sesskit](https://github.com/x0c/sesskit) | Parse and export local coding-agent transcripts. |
+| [seshkit](https://github.com/x0c/seshkit) | Parse and export local coding-agent transcripts. |

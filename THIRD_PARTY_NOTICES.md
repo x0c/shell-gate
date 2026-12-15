@@ -4270,3 +4270,7 @@ Exhibit B - "Incompatible With Secondary Licenses" Notice
       With Secondary Licenses", as defined by
       the Mozilla Public License, v. 2.0.
 ```
+
+## Embedded Windows ConPTY Web Terminal Assets
+
+- `@xterm/xterm`, `@xterm/addon-fit`, `@xterm/addon-web-links`: MIT License (bundled into `internal/winpty/web/` via `cd web && npx vite build --config vite.pty.config.ts`).
