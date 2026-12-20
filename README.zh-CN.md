@@ -76,7 +76,7 @@ $env:SHELL_ALLOWED_EMAILS='you@example.com'; $env:SHELL_TTYD_URL='http://127.0.0
 
 ## 贡献
 
-[贡献说明](CONTRIBUTING.md)包含本地检查和发行打包流程。源码构建需要 Go 1.26.11 或更新版本，运行 `go build ./cmd/shell-gate`。ShellGate 使用 [MIT 许可证](LICENSE)，依赖保留[各自的许可证](THIRD_PARTY_NOTICES.md)。
+[贡献说明](CONTRIBUTING.md)包含本地检查和发行打包流程。源码构建需要 Go 1.26.11 或更新版本，运行 `go build ./cmd/shell-gate`。ShellGate 使用 [MITNC-1.0 许可证](LICENSE)，依赖保留[各自的许可证](THIRD_PARTY_NOTICES.md)。
 
 ## 相关工具
 

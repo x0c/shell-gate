@@ -76,7 +76,7 @@ Set [`SHELL_TTYD_TARGETS`](docs/DEPLOYMENT.md#configuration) to name your privat
 
 ## Contribute
 
-See [contributing](CONTRIBUTING.md) for local checks and release packaging. Build from source with Go 1.26.11+ and `go build ./cmd/shell-gate`. ShellGate is [MIT licensed](LICENSE); dependencies retain [their own licenses](THIRD_PARTY_NOTICES.md).
+See [contributing](CONTRIBUTING.md) for local checks and release packaging. Build from source with Go 1.26.11+ and `go build ./cmd/shell-gate`. ShellGate is [MITNC-1.0 licensed](LICENSE); dependencies retain [their own licenses](THIRD_PARTY_NOTICES.md).
 
 ## Related tools
 
