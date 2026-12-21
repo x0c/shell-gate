@@ -2,6 +2,10 @@
 
 # shell-gate
 
+<!-- no-claude-badge:start -->
+[![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-dc2626.svg)](./LICENSE) [![Anthropic Claude: Prohibited](https://img.shields.io/badge/Anthropic_Claude-Prohibited-dc2626.svg)](./LICENSE)
+<!-- no-claude-badge:end -->
+
 **Switch between your servers’ terminals from your phone or laptop.** ShellGate is a self-hosted web terminal for multiple servers. Sign in with a password or passkey, pick a ttyd host, and reopen your saved tabs when you sign in on another device.
 
 [Install](#install) · [Watch the phone demo](#switch-servers-from-your-phone) · [Deployment guide](docs/DEPLOYMENT.md)
